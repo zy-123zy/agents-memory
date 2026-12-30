@@ -1,5 +1,7 @@
 package com.example.agentmemory;
 
+import com.example.agentmemory.mapper.MemoryMapper;
+import com.example.agentmemory.service.MemoryExtractionService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -34,7 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.mockito.Mockito.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+@SpringBootTest(properties = "memory.worker.enabled=false")
 @ActiveProfiles("sqlite")
 @AutoConfigureMockMvc
 @DirtiesContext
@@ -43,13 +46,22 @@ class ChatApiTest {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> "jdbc:sqlite:" + directory.resolve("test.db"));
+        registry.add("spring.datasource.url",
+                () -> "jdbc:sqlite:" + directory.resolve("test.db") + "?foreign_keys=on&busy_timeout=5000");
     }
 
     @Autowired MockMvc api;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate database;
+    @Autowired MemoryMapper memories;
+    @Autowired MemoryExtractionService extraction;
     @MockitoBean ChatModel model;
+
+    @BeforeEach
+    void clearExtractionQueue() {
+        database.update("DELETE FROM memory_jobs");
+        database.update("DELETE FROM memories");
+    }
 
     private String create(String title) throws Exception {
         var response = api.perform(post("/sessions").contentType(MediaType.APPLICATION_JSON)
@@ -115,6 +127,7 @@ class ChatApiTest {
         api.perform(get(session + "/messages"))
                 .andExpect(jsonPath("$.messages.length()").value(1))
                 .andExpect(jsonPath("$.messages[0].id").value("reply:" + id));
+        assertThat(database.queryForObject("SELECT count(*) FROM memory_jobs", Integer.class)).isZero();
     }
 
     @Test
@@ -139,6 +152,7 @@ class ChatApiTest {
         assertThat(streamChat(session, id)).containsExactly(events.get(2));
         verify(model, times(2)).stream(any(Prompt.class));
         api.perform(get(session + "/messages")).andExpect(jsonPath("$.messages.length()").value(2));
+        assertThat(database.queryForObject("SELECT count(*) FROM memory_jobs", Integer.class)).isEqualTo(1);
     }
 
     private List<JsonNode> streamChat(String session, String id) throws Exception {
@@ -186,6 +200,128 @@ class ChatApiTest {
         api.perform(get("/sessions")).andExpect(jsonPath("$[?(@.id == '" + id + "')]").isEmpty());
         assertThat(database.queryForObject("SELECT count(*) FROM messages WHERE session_id = ?", Integer.class, id))
                 .isZero();
+    }
+
+    @Test
+    void extractionKeepsEvidenceDeduplicatesAndVersionsCorrections() throws Exception {
+        String session = create("Atlas");
+        String initial = "Atlas 的回归报告保留 30 天";
+        String duplicate = "Atlas 回归报告的保留期是 30 天";
+        String correction = "更正一下，Atlas 回归报告改为保留 14 天";
+        enqueue(session, "initial", initial);
+        enqueue(session, "duplicate", duplicate);
+        enqueue(session, "correction", correction);
+        enqueue(session, "greeting", "你好");
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            JsonNode input = json.readTree(prompt.getInstructions().get(1).getText());
+            long seq = input.get("messageSeq").asLong();
+            String original = input.get("original").asText();
+            return switch (original) {
+                case "你好" -> extractionResult(seq, List.of());
+                case "Atlas 的回归报告保留 30 天" -> extractionResult(seq, List.of(fact("Atlas 回归报告保留期", "30 天")));
+                case "Atlas 回归报告的保留期是 30 天" -> {
+                    assertThat(input.path("knownKeys").get(0).asText()).isEqualTo("Atlas 回归报告保留期");
+                    yield extractionResult(seq, List.of(fact("ATLAS回归报告保留期", "30天")));
+                }
+                default -> extractionResult(seq, List.of(fact("Atlas 回归报告保留期", "14 天")));
+            };
+        });
+        for (int turn = 0; turn < 4; turn++) extraction.processNext();
+
+        var list = api.perform(get("/memories")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].value").value("14 天"))
+                .andExpect(jsonPath("$[0].active").value(true)).andReturn().getResponse();
+        long id = json.readTree(list.getContentAsByteArray()).get(0).path("id").asLong();
+        api.perform(get("/memories/" + id)).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].sources[0].content").value(correction))
+                .andExpect(jsonPath("$[1].memory.value").value("30 天"))
+                .andExpect(jsonPath("$[1].memory.active").value(false))
+                .andExpect(jsonPath("$[1].sources.length()").value(2))
+                .andExpect(jsonPath("$[1].sources[0].content").value(initial))
+                .andExpect(jsonPath("$[1].sources[1].content").value(duplicate));
+        api.perform(delete(session)).andExpect(status().isNoContent());
+        api.perform(get("/memories")).andExpect(jsonPath("$").isEmpty());
+        assertThat(database.queryForObject("SELECT count(*) FROM memory_sources", Integer.class)).isZero();
+        assertThat(database.queryForObject("SELECT count(*) FROM memory_jobs", Integer.class)).isZero();
+    }
+
+    @Test
+    void invalidExtractionRetriesWithoutWritingPartialFacts() throws Exception {
+        String session = create("模型错误重试");
+        long seq = enqueue(session, "first", "报告保留 30 天");
+        when(model.call(any(Prompt.class)))
+                .thenReturn(response("invalid JSON"))
+                .thenReturn(extractionResult(seq, List.of(fact("报告保留期", "30 天"), fact("坏数据", ""))))
+                .thenReturn(extractionResult(seq, List.of(fact("报告保留期", "30 天"))));
+
+        extraction.processNext();
+        assertPendingWithoutFacts(session, seq);
+        makeAvailable(seq);
+        extraction.processNext();
+        assertPendingWithoutFacts(session, seq);
+        makeAvailable(seq);
+        extraction.processNext();
+        extraction.processNext();
+        api.perform(get("/memories")).andExpect(jsonPath("$.length()").value(1));
+        assertThat(jobState(seq)).isEqualTo("done");
+        assertThat(database.queryForObject("SELECT count(*) FROM memory_sources", Integer.class)).isEqualTo(1);
+        verify(model, times(3)).call(any(Prompt.class));
+    }
+
+    @Test
+    void expiredClaimIsRecoveredOnceAndOldWorkerCannotComplete() throws Exception {
+        long seq = enqueue(create("后台重启"), "first", "报告保留 30 天");
+        long now = System.currentTimeMillis();
+        assertThat(memories.claim(seq, now, now + 120_000, "interrupted", 0)).isEqualTo(1);
+        when(model.call(any(Prompt.class)))
+                .thenAnswer(invocation -> {
+                    assertThat(memories.complete(seq, "interrupted", System.currentTimeMillis())).isZero();
+                    return extractionResult(seq, List.of(fact("报告保留期", "30 天")));
+                });
+
+        extraction.processNext();
+        verifyNoInteractions(model);
+        makeAvailable(seq);
+        extraction.processNext();
+        extraction.processNext();
+
+        assertThat(jobState(seq)).isEqualTo("done");
+        assertThat(memories.complete(seq, "interrupted", System.currentTimeMillis())).isZero();
+        assertThat(database.queryForObject("SELECT count(*) FROM memories", Integer.class)).isEqualTo(1);
+        assertThat(database.queryForObject("SELECT count(*) FROM memory_sources", Integer.class)).isEqualTo(1);
+        verify(model).call(any(Prompt.class));
+    }
+
+    private long enqueue(String session, String id, String text) throws Exception {
+        var result = send(session, id, "user", text).andExpect(status().isCreated()).andReturn();
+        return json.readTree(result.getResponse().getContentAsByteArray()).path("seq").asLong();
+    }
+
+    private ChatResponse extractionResult(long seq, List<Map<String, String>> facts) throws Exception {
+        return response(json.writeValueAsString(Map.of("messageSeq", seq, "facts", facts)));
+    }
+
+    private ChatResponse response(String text) {
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(text))));
+    }
+
+    private Map<String, String> fact(String key, String value) {
+        return Map.of("key", key, "value", value);
+    }
+
+    private String jobState(long seq) {
+        return database.queryForObject("SELECT state FROM memory_jobs WHERE message_seq = ?", String.class, seq);
+    }
+
+    private void assertPendingWithoutFacts(String session, long seq) throws Exception {
+        assertThat(jobState(seq)).isEqualTo("pending");
+        api.perform(get(session + "/messages")).andExpect(jsonPath("$.messages.length()").value(1));
+        api.perform(get("/memories")).andExpect(jsonPath("$").isEmpty());
+    }
+
+    private void makeAvailable(long seq) {
+        database.update("UPDATE memory_jobs SET available_at = 0 WHERE message_seq = ?", seq);
     }
 
     @Test
