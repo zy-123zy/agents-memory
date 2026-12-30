@@ -122,6 +122,18 @@ dialog input:focus { border-color: var(--teal); }
 #delete-description { margin-bottom: 22px; line-height: 1.6; overflow-wrap: anywhere; }
 #confirm-delete { background: #a12b33; color: white; }
 #confirm-delete:disabled, #delete-session:disabled { opacity: .5; cursor: default; }
+.memory-toggle { padding: 7px 9px; color: var(--teal); white-space: nowrap; }
+.memory-toggle:hover, #memory-back:hover { background: #edf5f3; border-radius: 7px; }
+#memory-dialog { width: min(610px, 92vw); max-height: 84vh; overflow: auto; }
+#memory-back { padding: 5px 8px; margin: 0 0 10px -8px; color: var(--teal); }
+#memory-status { color: var(--muted); font-size: 14px; }
+#memory-status:not(:empty) { margin-bottom: 12px; }
+.memory-row { width: 100%; text-align: left; padding: 12px; border-bottom: 1px solid var(--line); }
+.memory-row:hover { background: #edf5f3; }
+.memory-row strong, .memory-meta { display: block; }
+.memory-meta { margin: 5px 0; color: var(--muted); font-size: 13px; }
+.memory-version { padding: 14px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.memory-version blockquote { margin: 7px 0; padding: 8px 12px; background: #f1f5f5; white-space: pre-wrap; }
 dd { margin: 4px 0 14px; overflow-wrap: anywhere; }
 dd button { vertical-align: middle; }
 #notice { position: fixed; bottom: 35px; left: 50%; transform: translateX(-50%); background: #153232; color: white; padding: 10px 18px; border-radius: 9px; z-index: 3; font-size: 14px; }

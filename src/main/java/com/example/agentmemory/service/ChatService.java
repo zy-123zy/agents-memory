@@ -1,6 +1,7 @@
 package com.example.agentmemory.service;
 
 import com.example.agentmemory.mapper.ChatMapper;
+import com.example.agentmemory.mapper.MemoryMapper;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -39,14 +40,16 @@ public class ChatService {
     }
 
     private final ChatMapper mapper;
+    private final MemoryMapper memories;
     private final ChatModel model;
     private final TransactionTemplate transactions;
     private final String database;
     private final Set<String> generating = ConcurrentHashMap.newKeySet();
 
-    public ChatService(ChatMapper mapper, ChatModel model, TransactionTemplate transactions,
+    public ChatService(ChatMapper mapper, MemoryMapper memories, ChatModel model, TransactionTemplate transactions,
                        SqlSessionFactory sessions) {
         this.mapper = mapper;
+        this.memories = memories;
         this.model = model;
         this.transactions = transactions;
         this.database = sessions.getConfiguration().getDatabaseId();
@@ -76,6 +79,7 @@ public class ChatService {
         try {
             transactions.executeWithoutResult(status -> {
                 if (mapper.lockSession(sessionId) == null) return;
+                memories.deleteUnsharedMemories(sessionId);
                 mapper.deleteMessages(sessionId);
                 mapper.deleteSession(sessionId);
             });
@@ -163,7 +167,9 @@ public class ChatService {
         long now = System.currentTimeMillis();
         mapper.insertMessage(sessionId, id, role, content, now);
         mapper.touchSession(sessionId, now);
-        return new WriteResult(mapper.findMessage(sessionId, id), true);
+        var message = mapper.findMessage(sessionId, id);
+        if ("user".equals(role)) memories.enqueue(message.seq());
+        return new WriteResult(message, true);
     }
 
     private String generate(Prompt prompt) {
