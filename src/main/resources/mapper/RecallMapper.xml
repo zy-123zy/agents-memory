@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.agentmemory.mapper.RecallMapper">
+    <select id="activeMemories" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
+        SELECT id, fact_key, label, fact_value, version, 1 AS active, created_at
+        FROM memories WHERE active_key IS NOT NULL ORDER BY id
+    </select>
+
+    <select id="latestActiveSource" resultType="com.example.agentmemory.mapper.MemoryMapper$Source">
+        SELECT m.seq, m.session_id, s.title, m.content
+        FROM memory_sources ms JOIN messages m ON m.seq = ms.message_seq
+        JOIN sessions s ON s.id = m.session_id
+        JOIN memories f ON f.id = ms.memory_id AND f.active_key IS NOT NULL
+        WHERE ms.memory_id = #{id} ORDER BY m.seq DESC LIMIT 1
+    </select>
+
+    <select id="runs" resultType="com.example.agentmemory.mapper.RecallMapper$Run">
+        SELECT reply_seq, mode FROM chat_recall WHERE reply_seq IN
+        <foreach collection="replies" item="seq" open="(" separator="," close=")">#{seq}</foreach>
+    </select>
+
+    <select id="citations" resultType="com.example.agentmemory.mapper.RecallMapper$Citation">
+        SELECT c.reply_seq, c.citation_number, f.label, f.fact_value, m.seq, m.session_id, s.title, m.content
+        FROM chat_recall_sources c JOIN memories f ON f.id = c.memory_id
+        JOIN messages m ON m.seq = c.source_seq JOIN sessions s ON s.id = m.session_id
+        WHERE c.reply_seq IN
+        <foreach collection="replies" item="seq" open="(" separator="," close=")">#{seq}</foreach>
+        ORDER BY c.reply_seq, c.citation_number
+    </select>
+
+    <insert id="saveRun">
+        INSERT INTO chat_recall (reply_seq, mode) VALUES (#{replySeq}, #{mode})
+    </insert>
+
+    <insert id="saveCitation">
+        INSERT INTO chat_recall_sources (reply_seq, citation_number, memory_id, source_seq)
+        SELECT #{replySeq}, #{number}, memory_id, message_seq FROM memory_sources
+        WHERE memory_id = #{memoryId} AND message_seq = #{sourceSeq}
+    </insert>
+
+    <select id="vectorEntries" resultType="com.example.agentmemory.mapper.RecallMapper$VectorEntry">
+        SELECT vector_key, ready FROM memory_vector_index
+        WHERE collection_name = #{collection}
+    </select>
+
+    <insert id="addVector" databaseId="MySQL">
+        INSERT INTO memory_vector_index (collection_name, vector_key)
+        VALUES (#{collection}, #{key}) ON DUPLICATE KEY UPDATE ready = ready
+    </insert>
+
+    <insert id="addVector">
+        INSERT INTO memory_vector_index (collection_name, vector_key)
+        VALUES (#{collection}, #{key}) ON CONFLICT (collection_name, vector_key) DO NOTHING
+    </insert>
+
+    <update id="markReady">
+        UPDATE memory_vector_index SET ready = 1 WHERE collection_name = #{collection} AND vector_key IN
+        <foreach collection="keys" item="key" open="(" separator="," close=")">#{key}</foreach>
+    </update>
+
+    <update id="markPending">
+        UPDATE memory_vector_index SET ready = 0 WHERE collection_name = #{collection}
+    </update>
+
+    <delete id="forgetVectors">
+        DELETE FROM memory_vector_index WHERE collection_name = #{collection} AND vector_key IN
+        <foreach collection="keys" item="key" open="(" separator="," close=")">#{key}</foreach>
+    </delete>
+</mapper>

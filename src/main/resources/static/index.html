@@ -71,6 +71,10 @@
     <div class="column bottom" hidden>
       <form id="composer">
         <textarea id="text" rows="2" maxlength="10000" placeholder="输入消息…" aria-label="输入消息"></textarea>
+        <div id="recall-options" role="group" aria-label="问答设置" hidden>
+          <label><input id="use-memory" type="checkbox" checked>跨会话记忆</label>
+          <label title="每次只使用当前问题做对照"><input id="independent-chat" type="checkbox">独立问答</label>
+        </div>
         <div class="toolbar">
           <div id="roles" role="group" aria-label="消息模式">
             <button type="button" data-role="chat" aria-pressed="true"><svg><use href="#bot"/></svg>AI 对话</button>

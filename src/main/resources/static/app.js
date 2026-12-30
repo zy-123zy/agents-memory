@@ -1,6 +1,8 @@
 const $ = selector => document.querySelector(selector);
 const historyPanel = $('#history');
 const input = $('#text');
+const useMemory = $('#use-memory');
+const independentChat = $('#independent-chat');
 const editor = $('#editor');
 const deleteDialog = $('#delete-dialog');
 const memoryDialog = $('#memory-dialog');
@@ -147,11 +149,35 @@ function renderHistory() {
     const byline = element('div', 'byline', fromUser ? '我' : '小智');
     byline.append(element('time', '', time(item.createdAt)));
     body.append(byline, element('p', 'bubble', item.content));
+    if (item.recall) body.append(renderRecall(item.recall));
     article.append(avatar, body);
     container.append(article);
   }
   emptyState(messages.length ? '' : '开始一段对话', '在下方输入问题，和小智聊聊。');
   $('#count').textContent = current.messageCount + ' 条消息';
+}
+
+function renderRecall(recall) {
+  const info = element('section', 'recall-info');
+  const label = {
+    off: '记忆已关闭',
+    empty: '暂无可召回的记忆',
+    keyword: '关键词检索',
+    hybrid: '关键词 + 向量检索'
+  };
+  info.append(element('p', 'recall-mode', label[recall.mode]));
+  for (const source of recall.sources) {
+    const detail = element('details', 'recall-source');
+    detail.append(element('summary', '', '来源 [' + source.number + '] · ' + source.sessionTitle),
+      element('p', 'memory-meta', source.label + ' · ' + source.value),
+      element('blockquote', '', source.content));
+    info.append(detail);
+  }
+  return info;
+}
+
+function pageMessages(page) {
+  return page.messages.map(message => ({ ...message, recall: page.recallByMessage?.[message.seq] }));
 }
 
 function updateComposer() {
@@ -167,6 +193,10 @@ function updateComposer() {
   const placeholders = { chat: '给小智发消息…', user: '手动输入我的提问…', assistant: '手动输入小智的回复…' };
   input.placeholder = placeholders[draft.role];
   $('.note').textContent = ai ? modelNote : '手动录入 · 只保存这条消息';
+  $('#recall-options').hidden = !ai;
+  useMemory.checked = draft.useMemory ?? true;
+  independentChat.checked = draft.independent ?? false;
+  useMemory.disabled = independentChat.disabled = draft.sending;
   $('#pending').hidden = !pending;
   $('#pending .user .bubble').textContent = pending ? draft.text : '';
   renderPendingReply(pending ? draft.reply : '');
@@ -208,7 +238,7 @@ async function openSession(session) {
   try {
     const page = await request('/' + session.id + '/messages');
     if (version !== selection) return;
-    messages = page.messages;
+    messages = pageMessages(page);
     $('#earlier').hidden = !page.hasMore;
     $('#earlier').disabled = false;
     $('.bottom').hidden = false;
@@ -228,7 +258,7 @@ $('#earlier').onclick = async () => {
     const page = await request('/' + current.id + '/messages?before=' + messages[0].seq);
     if (version !== selection) return;
     const height = historyPanel.scrollHeight;
-    messages.unshift(...page.messages);
+    messages.unshift(...pageMessages(page));
     $('#earlier').hidden = !page.hasMore;
     renderHistory();
     historyPanel.scrollTop += historyPanel.scrollHeight - height;
@@ -293,6 +323,13 @@ input.onkeydown = event => {
     $('#composer').requestSubmit();
   }
 };
+for (const [control, key] of [[useMemory, 'useMemory'], [independentChat, 'independent']]) {
+  control.onchange = () => {
+    const draft = drafts.get(current.id);
+    draft[key] = control.checked;
+    draft.id = null;
+  };
+}
 for (const button of $('#roles').children) {
   button.onclick = () => {
     const draft = drafts.get(current.id);
@@ -322,6 +359,8 @@ $('#composer').onsubmit = async event => {
     const payload = { id: draft.id, content: draft.text };
     let additions;
     if (draft.role === 'chat') {
+      payload.useMemory = useMemory.checked;
+      payload.independent = independentChat.checked;
       const turn = await request('/' + session.id + '/chat/stream', 'POST', payload, delta => {
         draft.reply += delta;
         if (session === current && !$('#pending').hidden) {
@@ -330,7 +369,7 @@ $('#composer').onsubmit = async event => {
           if (nearBottom) historyPanel.scrollTop = historyPanel.scrollHeight;
         }
       });
-      additions = [turn.user, turn.assistant];
+      additions = [turn.user, { ...turn.assistant, recall: turn.recall }];
     } else {
       payload.role = draft.role;
       additions = [await request('/' + session.id + '/messages', 'POST', payload)];
@@ -539,7 +578,7 @@ try {
   sessions = sessionList;
   $('#storage').textContent = config.database === 'MySQL' ? 'MySQL · agent_memory' : 'SQLite · agent-memory.db';
   modelNote = config.provider === 'deepseek'
-    ? config.model + ' · DeepSeek 生成回复并从用户消息提取记忆'
+    ? config.model + ' · DeepSeek 使用当前问题、会话上下文和启用后召回的事实'
     : 'Ollama · ' + config.model + ' · 仅使用当前会话的近期消息';
   renderList();
   if (sessions.length) {

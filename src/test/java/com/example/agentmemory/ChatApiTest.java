@@ -2,6 +2,7 @@ package com.example.agentmemory;
 
 import com.example.agentmemory.mapper.MemoryMapper;
 import com.example.agentmemory.service.MemoryExtractionService;
+import com.example.agentmemory.service.MilvusMemoryVectors;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -56,6 +57,7 @@ class ChatApiTest {
     @Autowired MemoryMapper memories;
     @Autowired MemoryExtractionService extraction;
     @MockitoBean ChatModel model;
+    @MockitoBean MilvusMemoryVectors vectors;
 
     @BeforeEach
     void clearExtractionQueue() {
@@ -291,6 +293,93 @@ class ChatApiTest {
         assertThat(database.queryForObject("SELECT count(*) FROM memories", Integer.class)).isEqualTo(1);
         assertThat(database.queryForObject("SELECT count(*) FROM memory_sources", Integer.class)).isEqualTo(1);
         verify(model).call(any(Prompt.class));
+    }
+
+    @Test
+    void independentTurnsCompareRecallOffAndSemanticRecallWithSavedCitations() throws Exception {
+        String source = create("窗口 A");
+        String target = create("窗口 B");
+        String original = "Atlas 的回归报告保留 14 天";
+        seedFact(source, original);
+        String question = "这次验证的产物何时清理？";
+        String key = MilvusMemoryVectors.key(memories.listCurrent().get(0));
+        when(vectors.search(eq(question), eq(java.util.Set.of(key)), anyInt())).thenReturn(List.of(key));
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            var context = prompt.getInstructions().stream().map(message -> message.getText()).toList();
+            assertThat(context).doesNotContain("我不知道。");
+            if (context.size() == 2) return response("我不知道。");
+            assertThat(context).hasSize(3);
+            assertThat(context.get(1)).contains("Atlas 回归报告保留期", "14 天").doesNotContain(original, "30 天");
+            assertThat(context.get(2)).isEqualTo(question);
+            return response("14 天 [1]。");
+        });
+
+        recallChat(target, UUID.randomUUID().toString(), question, false)
+                .andExpect(jsonPath("$.assistant.content").value("我不知道。"))
+                .andExpect(jsonPath("$.recall.mode").value("off"))
+                .andExpect(jsonPath("$.recall.sources").isEmpty());
+        verifyNoInteractions(vectors);
+
+        String id = UUID.randomUUID().toString();
+        var answer = recallChat(target, id, question, true)
+                .andExpect(jsonPath("$.assistant.content").value("14 天 [1]。"))
+                .andExpect(jsonPath("$.recall.mode").value("hybrid"))
+                .andExpect(jsonPath("$.recall.sources[0].sessionTitle").value("窗口 A"))
+                .andExpect(jsonPath("$.recall.sources[0].content").value(original))
+                .andReturn().getResponse();
+        long seq = json.readTree(answer.getContentAsByteArray()).at("/assistant/seq").asLong();
+        api.perform(get(target + "/messages"))
+                .andExpect(jsonPath("$.recallByMessage['" + seq + "'].sources[0].content").value(original));
+        recallChat(target, id, question, true)
+                .andExpect(jsonPath("$.recall.sources[0].content").value(original));
+        verify(vectors).search(eq(question), eq(java.util.Set.of(key)), anyInt());
+        verify(model, times(2)).call(any(Prompt.class));
+    }
+
+    @Test
+    void keywordFallbackUsesCurrentFactAndRemovingItsSourceHidesTheCitation() throws Exception {
+        String source = create("来源窗口");
+        String target = create("提问窗口");
+        String original = "Atlas 的回归报告保留 14 天";
+        long first = enqueue(source, "old", "Atlas 回归报告保留 30 天");
+        long second = enqueue(source, "updated", original);
+        when(model.call(any(Prompt.class)))
+                .thenReturn(extractionResult(first, List.of(fact("Atlas 回归报告保留期", "30 天"))))
+                .thenReturn(extractionResult(second, List.of(fact("Atlas 回归报告保留期", "14 天"))));
+        extraction.processNext();
+        extraction.processNext();
+        reset(model);
+        String question = "Atlas回归报告多久能删？";
+        when(vectors.search(eq(question), anySet(), anyInt())).thenReturn(null);
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            assertThat(prompt.getInstructions().get(1).getText()).contains("14 天").doesNotContain("30 天");
+            return response("14 天 [1]。");
+        });
+        var answer = recallChat(target, UUID.randomUUID().toString(), question, true)
+                .andExpect(jsonPath("$.recall.mode").value("keyword"))
+                .andExpect(jsonPath("$.recall.sources[0].content").value(original))
+                .andReturn().getResponse();
+        long seq = json.readTree(answer.getContentAsByteArray()).at("/assistant/seq").asLong();
+        api.perform(delete(source)).andExpect(status().isNoContent());
+        api.perform(get(target + "/messages"))
+                .andExpect(jsonPath("$.recallByMessage['" + seq + "'].sources").isEmpty());
+    }
+
+    private void seedFact(String source, String original) throws Exception {
+        long seq = enqueue(source, "seed", original);
+        when(model.call(any(Prompt.class)))
+                .thenReturn(extractionResult(seq, List.of(fact("Atlas 回归报告保留期", "14 天"))));
+        extraction.processNext();
+        reset(model);
+    }
+
+    private ResultActions recallChat(String session, String id, String question, boolean useMemory) throws Exception {
+        return api.perform(post(session + "/chat").contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsBytes(Map.of(
+                                "id", id, "content", question, "useMemory", useMemory, "independent", true))))
+                .andExpect(status().isOk());
     }
 
     private long enqueue(String session, String id, String text) throws Exception {

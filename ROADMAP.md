@@ -92,6 +92,15 @@ flowchart LR
 
 第 3 周之前把检索和端到端效果做成可单独运行的验收。若阶段超时，先交付单人记忆闭环，再继续后一阶段。团队权限通过用例后再接 Wiki 和 CodeGraph，后两种资产复用已验证的授权路径。
 
+### 当前 Java 项目的第三周验收
+
+MySQL 和 SQLite 保存有效记忆与来源。关键词检索把连续中文字符拆成相邻字对，并对英文和数字词做 BM25 排序。向量检索用 Ollama 生成嵌入，在 Milvus 中按余弦相似度搜索。两路按名次做 RRF 融合，最多给模型三条带编号的事实。Milvus 或 Ollama 不可用时，问答继续走关键词。
+
+1. 启动 Milvus Standalone，默认地址是 `http://127.0.0.1:19530`。使用已有实例时可设置 `MILVUS_URL`、`MILVUS_DATABASE` 和 `MILVUS_TOKEN`。[Milvus Windows 安装说明](https://milvus.io/docs/v2.6.x/install_standalone-windows.md)
+2. 在本地 Ollama 安装 `bge-m3`（`ollama pull bge-m3`）。应用默认使用 1024 维嵌入。更换嵌入模型时，同时设置 `OLLAMA_EMBED_MODEL`、`OLLAMA_EMBED_DIMENSION` 和新的 `MILVUS_COLLECTION`，避免在同一集合混用嵌入。应用会自动为已有有效记忆建立索引。[Ollama bge-m3](https://ollama.com/library/bge-m3)
+3. 重新打包并启动该分支。窗口 A 发「Atlas 的回归报告保留 14 天」，在「记忆」中确认提取完成。窗口 B 勾选「独立问答」，分别关闭和开启「跨会话记忆」，两次都发「Atlas 的回归报告多久能删？」。
+4. 关闭时回复应说明缺少项目内部规定，开启时应答「14 天」。展开回复下方的「来源」，核对窗口 A 的原话，刷新页面后来源仍可查看。要验证降级，可在测试环境停用 Milvus 或以 `MEMORY_VECTOR_ENABLED=false` 重启，重复开启记忆的测试，回复应显示「关键词检索」。
+
 ## 五、评测作业
 
 建 40 条固定样例。事实回忆、同义改写、时序更正、无答案和权限隔离各 8 条。每条保存查询、调用身份、预期记忆 ID 或预期空结果。加上与目标主题相近的干扰项。查询与目标记忆尽量使用独立写法。
