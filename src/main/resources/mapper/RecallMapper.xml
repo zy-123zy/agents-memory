@@ -6,12 +6,11 @@
         FROM memories WHERE active_key IS NOT NULL ORDER BY id
     </select>
 
-    <select id="latestActiveSource" resultType="com.example.agentmemory.mapper.MemoryMapper$Source">
-        SELECT m.seq, m.session_id, s.title, m.content
-        FROM memory_sources ms JOIN messages m ON m.seq = ms.message_seq
-        JOIN sessions s ON s.id = m.session_id
+    <select id="latestActiveSource" resultType="long">
+        SELECT ms.message_seq FROM memory_sources ms
         JOIN memories f ON f.id = ms.memory_id AND f.active_key IS NOT NULL
-        WHERE ms.memory_id = #{id} ORDER BY m.seq DESC LIMIT 1
+        WHERE ms.memory_id = #{id} AND <include refid="com.example.agentmemory.mapper.MemoryMapper.readable"/>
+        ORDER BY ms.message_seq DESC LIMIT 1
     </select>
 
     <select id="runs" resultType="com.example.agentmemory.mapper.RecallMapper$Run">
@@ -20,13 +19,27 @@
     </select>
 
     <select id="citations" resultType="com.example.agentmemory.mapper.RecallMapper$Citation">
-        SELECT c.reply_seq, c.citation_number, f.label, f.fact_value, m.seq, m.session_id, s.title, m.content
+        SELECT c.reply_seq, c.citation_number, f.id, f.label, f.fact_value,
+               <include refid="com.example.agentmemory.mapper.MemoryMapper.sourceColumns"/>
         FROM chat_recall_sources c JOIN memories f ON f.id = c.memory_id
+        LEFT JOIN assets asset ON asset.memory_id = f.id
         JOIN messages m ON m.seq = c.source_seq JOIN sessions s ON s.id = m.session_id
         WHERE c.reply_seq IN
         <foreach collection="replies" item="seq" open="(" separator="," close=")">#{seq}</foreach>
+          AND <include refid="com.example.agentmemory.mapper.MemoryMapper.readable"/>
+          AND <include refid="com.example.agentmemory.mapper.MemoryMapper.readableSource"/>
         ORDER BY c.reply_seq, c.citation_number
     </select>
+
+    <select id="dependencies" resultType="long">
+        SELECT DISTINCT memory_id FROM reply_dependencies WHERE reply_seq IN
+        <foreach collection="replies" item="seq" open="(" separator="," close=")">#{seq}</foreach>
+    </select>
+
+    <insert id="saveDependencies">
+        INSERT INTO reply_dependencies (reply_seq, memory_id) VALUES
+        <foreach collection="ids" item="id" separator=",">(#{replySeq}, #{id})</foreach>
+    </insert>
 
     <insert id="saveRun">
         INSERT INTO chat_recall (reply_seq, mode) VALUES (#{replySeq}, #{mode})

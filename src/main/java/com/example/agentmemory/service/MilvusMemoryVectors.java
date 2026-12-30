@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +38,7 @@ public class MilvusMemoryVectors {
     private static final Logger log = LoggerFactory.getLogger(MilvusMemoryVectors.class);
     private static final int INDEX_BATCH = 8;
     private static final int DELETE_BATCH = 64;
+    private static final int SEARCH_BATCH = 500;
 
     private final Settings settings;
     private final RecallMapper catalog;
@@ -74,6 +74,7 @@ public class MilvusMemoryVectors {
 
     // A null result means the vector service was unavailable and keywords must be used on their own.
     public List<String> search(String query, Set<String> activeKeys, int limit) {
+        if (activeKeys.isEmpty()) return List.of();
         if (!settings.enabled() || System.currentTimeMillis() < retrySearchAt) return null;
         try {
             var vector = embed(queryEmbedding, List.of(query)).get(0);
@@ -84,18 +85,24 @@ public class MilvusMemoryVectors {
             params.put("outputFields", List.of("id"));
             params.put("consistencyLevel", "Strong");
             params.put("searchParams", Map.of("metricType", "COSINE"));
-            if (activeKeys.size() <= 500) params.put("filter", filter(activeKeys));
-            JsonNode hits = milvus(queryMilvus, "/entities/search", params);
-            if (!hits.isArray()) throw new RestClientException("Missing Milvus search results");
-            var keys = new LinkedHashSet<String>();
-            for (JsonNode hit : hits) {
-                String key = hit.path("id").asText();
-                JsonNode score = hit.path("distance");
-                if (score.isNumber() && score.asDouble() >= settings.minScore() && activeKeys.contains(key)) {
-                    keys.add(key);
+            // 每批都带授权过滤，按同一余弦分数合并各批的前 limit 条。
+            var allowed = List.copyOf(activeKeys);
+            var scores = new HashMap<String, Double>();
+            for (int start = 0; start < allowed.size(); start += SEARCH_BATCH) {
+                var batch = allowed.subList(start, Math.min(start + SEARCH_BATCH, allowed.size()));
+                params.put("filter", filter(batch));
+                JsonNode hits = milvus(queryMilvus, "/entities/search", params);
+                if (!hits.isArray()) throw new RestClientException("Missing Milvus search results");
+                for (JsonNode hit : hits) {
+                    String key = hit.path("id").asText();
+                    JsonNode score = hit.path("distance");
+                    if (score.isNumber() && score.asDouble() >= settings.minScore() && batch.contains(key)) {
+                        scores.merge(key, score.asDouble(), Math::max);
+                    }
                 }
             }
-            return List.copyOf(keys);
+            return scores.entrySet().stream().sorted(Map.Entry.<String, Double>comparingByValue().reversed()
+                    .thenComparing(Map.Entry::getKey)).limit(limit).map(Map.Entry::getKey).toList();
         } catch (RestClientException unavailable) {
             retrySearchAt = System.currentTimeMillis() + 4_000;
             return null;

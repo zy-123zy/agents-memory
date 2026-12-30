@@ -7,18 +7,16 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface ChatMapper {
     record Session(String id, String title, long createdAt, long updatedAt,
-                   int messageCount, String lastMessage) {}
+                   int messageCount, String lastMessage, String teamId, String agentId, String taskId) {}
     record Message(long seq, String id, String role, String content, long createdAt) {}
 
-    List<Session> listSessions();
+    List<Session> listSessions(@Param("userId") String userId);
 
     void insertSession(@Param("id") String id, @Param("title") String title, @Param("now") long now);
 
     int rename(@Param("sessionId") String sessionId, @Param("title") String title);
     void deleteMessages(@Param("sessionId") String sessionId);
     void deleteSession(@Param("sessionId") String sessionId);
-
-    String findSessionId(@Param("sessionId") String sessionId);
 
     String lockSession(@Param("sessionId") String sessionId);
 

@@ -3,6 +3,7 @@ package com.example.agentmemory.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.example.agentmemory.mapper.ChatMapper;
 import com.example.agentmemory.service.ChatService;
+import com.example.agentmemory.service.SessionAccess;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -30,7 +31,8 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 
 @RestController
 public class ChatController {
-    public record SessionInput(@NotBlank @Size(max = 80) String title) {}
+    public record Title(@NotBlank @Size(max = 80) String title) {}
+    public record SessionInput(@NotBlank @Size(max = 80) String title, String teamId, String agentId, String taskId) {}
     public record ChatInput(@NotNull UUID id, @NotBlank @Size(max = 5000) String content,
                             boolean useMemory, boolean independent) {
         ChatService.ChatOptions options() {
@@ -43,14 +45,16 @@ public class ChatController {
             @NotBlank @Size(max = 10000) String content) {}
 
     private final ChatService service;
+    private final SessionAccess sessions;
     private final ObjectMapper json;
     private final String provider;
     private final String model;
 
-    public ChatController(ChatService service, ObjectMapper json,
+    public ChatController(ChatService service, SessionAccess sessions, ObjectMapper json,
                           @Value("${spring.ai.model.chat}") String provider,
                           @Value("${spring.ai.${spring.ai.model.chat}.chat.options.model}") String model) {
         this.service = service;
+        this.sessions = sessions;
         this.json = json;
         this.provider = provider;
         this.model = model;
@@ -63,15 +67,16 @@ public class ChatController {
 
     @PostMapping("/sessions/{sessionId}/chat")
     public ChatService.Turn chat(@PathVariable String sessionId, @Valid @RequestBody ChatInput input) {
-        return service.chat(sessionId, input.id().toString(), input.content(), input.options());
+        return service.chat(sessions.require(sessionId), input.id().toString(), input.content(), input.options());
     }
 
     @PostMapping("/sessions/{sessionId}/chat/stream")
     public ResponseEntity<StreamingResponseBody> streamChat(@PathVariable String sessionId,
                                                            @Valid @RequestBody ChatInput input) {
+        var access = sessions.require(sessionId);
         StreamingResponseBody body = output -> {
             try {
-                var turn = service.streamChat(sessionId, input.id().toString(), input.content(), input.options(),
+                var turn = service.streamChat(access, input.id().toString(), input.content(), input.options(),
                         delta -> writeDelta(output, delta));
                 writeEvent(output, Map.of("type", "done", "turn", turn));
             } catch (ChatService.SessionBusy error) {
@@ -129,38 +134,41 @@ public class ChatController {
 
     @GetMapping("/sessions")
     public List<ChatMapper.Session> sessions() {
-        return service.listSessions();
+        return service.listSessions(sessions.user());
     }
 
     @PostMapping("/sessions")
     @ResponseStatus(HttpStatus.CREATED)
     public ChatMapper.Session create(@Valid @RequestBody(required = false) SessionInput input) {
-        return service.createSession(input == null ? "新会话" : input.title().strip());
+        if (input == null) input = new SessionInput("新会话", null, null, null);
+        var access = sessions.forCreation(UUID.randomUUID().toString(), input.teamId(), input.agentId(), input.taskId());
+        return service.createSession(access, input.title().strip());
     }
 
     @PatchMapping("/sessions/{sessionId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void rename(@PathVariable String sessionId, @Valid @RequestBody SessionInput input) {
-        service.rename(sessionId, input.title().strip());
+    public void rename(@PathVariable String sessionId, @Valid @RequestBody Title input) {
+        service.rename(sessions.require(sessionId), input.title().strip());
     }
 
     @DeleteMapping("/sessions/{sessionId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable String sessionId) {
-        service.delete(sessionId);
+        var access = sessions.find(sessionId);
+        if (access != null) service.delete(access);
     }
 
     @GetMapping("/sessions/{sessionId}/messages")
     public ChatService.Page messages(@PathVariable String sessionId,
                                    @RequestParam(defaultValue = "50") @Min(1) @Max(100) int limit,
                                    @RequestParam(required = false) @Min(1) Long before) {
-        return service.messages(sessionId, before == null ? Long.MAX_VALUE : before, limit);
+        return service.messages(sessions.require(sessionId), before == null ? Long.MAX_VALUE : before, limit);
     }
 
     @PostMapping("/sessions/{sessionId}/messages")
     public ResponseEntity<ChatMapper.Message> append(@PathVariable String sessionId,
                                                      @Valid @RequestBody MessageInput input) {
-        var result = service.append(sessionId, input.id(), input.role(), input.content());
+        var result = service.append(sessions.require(sessionId), input.id(), input.role(), input.content());
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(result.message());
     }

@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.agentmemory.mapper.TeamMapper">
+    <select id="teams" resultType="com.example.agentmemory.mapper.TeamMapper$Team">
+        SELECT t.id, t.name, m.member_role FROM teams t JOIN team_members m ON m.team_id = t.id
+        WHERE m.user_id = #{userId} ORDER BY t.name, t.id
+    </select>
+    <insert id="createTeam">
+        INSERT INTO teams (id, name) VALUES (#{id}, #{name})
+    </insert>
+    <select id="members" resultType="com.example.agentmemory.mapper.TeamMapper$Member">
+        SELECT user_id, member_role FROM team_members WHERE team_id = #{teamId} ORDER BY user_id
+    </select>
+    <select id="role" resultType="string">
+        SELECT member_role FROM team_members WHERE team_id = #{teamId} AND user_id = #{userId}
+    </select>
+    <insert id="addMember">
+        INSERT INTO team_members (team_id, user_id, member_role) VALUES (#{teamId}, #{userId}, #{role})
+    </insert>
+    <update id="changeRole">
+        UPDATE team_members SET member_role = #{role} WHERE team_id = #{teamId} AND user_id = #{userId}
+    </update>
+    <delete id="removeMember">
+        DELETE FROM team_members WHERE team_id = #{teamId} AND user_id = #{userId}
+    </delete>
+
+    <select id="agents" resultType="com.example.agentmemory.mapper.TeamMapper$Agent">
+        SELECT id, name FROM agents WHERE team_id = #{teamId} ORDER BY name, id
+    </select>
+    <select id="hasAgent" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM agents WHERE team_id = #{teamId} AND id = #{agentId})
+    </select>
+    <insert id="createAgent">
+        INSERT INTO agents (id, team_id, name) VALUES (#{agent.id}, #{teamId}, #{agent.name})
+    </insert>
+    <select id="tasks" resultType="com.example.agentmemory.mapper.TeamMapper$Task">
+        SELECT id, agent_id, name FROM tasks WHERE team_id = #{teamId} ORDER BY name, id
+    </select>
+    <select id="hasTask" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM tasks
+                       WHERE team_id = #{teamId} AND agent_id = #{agentId} AND id = #{taskId})
+    </select>
+    <insert id="createTask">
+        INSERT INTO tasks (id, team_id, agent_id, name) VALUES (#{task.id}, #{teamId}, #{task.agentId}, #{task.name})
+    </insert>
+    <insert id="bindSession">
+        INSERT INTO session_bindings (session_id, team_id, user_id, agent_id, task_id)
+        VALUES (#{sessionId}, #{teamId}, #{userId}, #{agentId}, #{taskId})
+    </insert>
+
+    <sql id="ownSessions">
+        FROM sessions s LEFT JOIN session_bindings b ON b.session_id = s.id
+        <choose>
+            <when test="userId == null">WHERE b.session_id IS NULL</when>
+            <otherwise>
+                JOIN team_members tm ON tm.team_id = b.team_id AND tm.user_id = b.user_id
+                WHERE b.user_id = #{userId}
+            </otherwise>
+        </choose>
+    </sql>
+    <select id="session" resultType="com.example.agentmemory.mapper.TeamMapper$Binding">
+        SELECT s.id, b.user_id, b.team_id, b.agent_id, b.task_id
+        <include refid="ownSessions"/> AND s.id = #{sessionId}
+    </select>
+
+    <insert id="createAsset">
+        INSERT INTO assets (memory_id, team_id, owner_id, fact_key)
+        VALUES (#{memoryId}, #{teamId}, #{ownerId}, #{key})
+    </insert>
+    <select id="ownedAssets" resultType="com.example.agentmemory.mapper.TeamMapper$Asset">
+        SELECT a.memory_id, m.label, m.fact_value, m.version, m.active_key IS NOT NULL, a.visibility
+        FROM assets a JOIN memories m ON m.id = a.memory_id
+        WHERE a.team_id = #{teamId} AND a.owner_id = #{ownerId} ORDER BY m.id DESC
+    </select>
+    <select id="ownedVisibility" resultType="string">
+        SELECT visibility FROM assets
+        WHERE team_id = #{teamId} AND owner_id = #{ownerId} AND memory_id = #{memoryId}
+        <if test="_databaseId == 'MySQL'">FOR UPDATE</if>
+    </select>
+    <update id="setVisibility">
+        UPDATE assets SET visibility = #{visibility} WHERE memory_id = #{memoryId}
+    </update>
+    <select id="grants" resultType="string">
+        SELECT user_id FROM asset_grants WHERE memory_id = #{memoryId} ORDER BY user_id
+    </select>
+    <insert id="grant">
+        INSERT INTO asset_grants (team_id, memory_id, user_id) VALUES (#{teamId}, #{memoryId}, #{userId})
+    </insert>
+    <delete id="revoke">
+        DELETE FROM asset_grants WHERE memory_id = #{memoryId} AND user_id = #{userId}
+    </delete>
+    <delete id="clearGrants">
+        DELETE FROM asset_grants WHERE memory_id = #{memoryId}
+    </delete>
+    <select id="bindings" resultType="string">
+        SELECT agent_id FROM agent_asset_bindings WHERE memory_id = #{memoryId} ORDER BY agent_id
+    </select>
+    <insert id="bind">
+        INSERT INTO agent_asset_bindings (team_id, memory_id, agent_id) VALUES (#{teamId}, #{memoryId}, #{agentId})
+    </insert>
+    <delete id="unbind">
+        DELETE FROM agent_asset_bindings WHERE memory_id = #{memoryId} AND agent_id = #{agentId}
+    </delete>
+
+    <!-- sessionId 由服务端校验。管理员没有读私有内容的特权。 -->
+    <sql id="allowedIds">
+        SELECT a.memory_id FROM session_bindings sb
+        JOIN team_members reader ON reader.team_id = sb.team_id AND reader.user_id = sb.user_id
+        JOIN agent_asset_bindings ab ON ab.team_id = sb.team_id AND ab.agent_id = sb.agent_id
+        JOIN assets a ON a.memory_id = ab.memory_id AND a.team_id = sb.team_id
+        JOIN team_members author ON author.team_id = a.team_id AND author.user_id = a.owner_id
+        WHERE sb.session_id = ${boundSession}
+          AND (a.owner_id = sb.user_id OR a.visibility = 'team'
+               OR (a.visibility = 'restricted' AND EXISTS (
+                   SELECT 1 FROM asset_grants g WHERE g.memory_id = a.memory_id AND g.user_id = sb.user_id
+               )))
+    </sql>
+    <sql id="readable">
+        <choose>
+            <when test="access.teamId == null">
+                ${column} NOT IN (SELECT memory_id FROM assets)
+            </when>
+            <otherwise>
+                ${column} IN (<include refid="com.example.agentmemory.mapper.TeamMapper.allowedIds">
+                    <property name="boundSession" value="#{access.sessionId}"/>
+                </include> AND sb.user_id = #{access.userId} AND sb.team_id = #{access.teamId})
+            </otherwise>
+        </choose>
+    </sql>
+</mapper>

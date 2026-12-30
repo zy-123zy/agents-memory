@@ -48,7 +48,7 @@
     </insert>
 
     <select id="activeFacts" resultMap="fact">
-        SELECT m.id, m.fact_key, m.label, m.fact_value, m.version, 1 AS active, m.created_at,
+        SELECT m.id, COALESCE(asset.fact_key, m.fact_key) AS fact_key, m.label, m.fact_value, m.version, 1 AS active, m.created_at,
                s.kind, s.project_key, s.project_name,
                CASE WHEN s.kind = 'preference' THEN (
                    SELECT COUNT(DISTINCT msg.session_id)
@@ -56,7 +56,11 @@
                    WHERE source.memory_id = m.id
                ) ELSE 0 END AS source_sessions
         FROM memories m LEFT JOIN memory_scopes s ON s.memory_id = m.id
+        LEFT JOIN assets asset ON asset.memory_id = m.id
         WHERE m.active_key IS NOT NULL
+          AND <include refid="com.example.agentmemory.mapper.TeamMapper.readable">
+              <property name="column" value="m.id"/>
+          </include>
         ORDER BY m.id DESC
     </select>
 </mapper>

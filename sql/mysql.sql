@@ -1,4 +1,4 @@
--- MySQL 8.0.43，适用于当前单用户、单助手的 L0 会话存储。
+-- MySQL 8.0.43，初始化 L0。启动时由 Spring 补齐记忆、团队和权限表。
 SET NAMES utf8mb4;
 
 CREATE DATABASE IF NOT EXISTS agent_memory

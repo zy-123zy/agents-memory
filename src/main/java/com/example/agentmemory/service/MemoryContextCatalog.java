@@ -4,6 +4,7 @@ import com.example.agentmemory.mapper.MemoryContextMapper;
 import com.example.agentmemory.mapper.MemoryContextMapper.Fact;
 import com.example.agentmemory.mapper.MemoryContextMapper.Scope;
 import com.example.agentmemory.mapper.MemoryMapper.Memory;
+import com.example.agentmemory.mapper.TeamMapper.Binding;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -29,10 +30,10 @@ public class MemoryContextCatalog {
         this.mapper = mapper;
     }
 
-    public Overview overview() {
+    public Overview overview(Binding access) {
         var groups = new LinkedHashMap<String, ProjectSummary>();
         var preferences = new ArrayList<Preference>();
-        for (var fact : activeFacts()) {
+        for (var fact : activeFacts(access)) {
             if (kind(fact, "project")) {
                 Scope scope = fact.scope();
                 groups.computeIfAbsent(scope.projectKey(), ignored -> new ProjectSummary(scope.projectName(), new ArrayList<>()))
@@ -44,8 +45,8 @@ public class MemoryContextCatalog {
         return new Overview(List.copyOf(groups.values()), List.copyOf(preferences));
     }
 
-    Selection select(String question) {
-        var facts = activeFacts();
+    Selection select(Binding access, String question) {
+        var facts = activeFacts(access);
         String normalized = ProjectNames.key(question);
         Set<String> projects = matchingProjects(normalized, facts);
         boolean namedProject = !projects.isEmpty() || ProjectNames.explicitReference(normalized);
@@ -66,8 +67,8 @@ public class MemoryContextCatalog {
         return new Selection(List.copyOf(summaries), List.copyOf(preferences), List.copyOf(searchable));
     }
 
-    private List<Fact> activeFacts() {
-        return mapper.activeFacts().stream().map(fact -> {
+    private List<Fact> activeFacts(Binding access) {
+        return mapper.activeFacts(access).stream().map(fact -> {
             if (fact.scope() != null) return fact;
             String legacy = ProjectNames.legacyName(fact.memory().label());
             if (legacy == null) return fact;

@@ -4,11 +4,16 @@ import com.example.agentmemory.mapper.ChatMapper;
 import com.example.agentmemory.mapper.MemoryContextMapper;
 import com.example.agentmemory.mapper.MemoryContextMapper.Scope;
 import com.example.agentmemory.mapper.MemoryMapper;
+import com.example.agentmemory.mapper.TeamMapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -58,6 +63,7 @@ public class MemoryExtractionService {
     private static final class InvalidExtraction extends RuntimeException {}
 
     private final ChatMapper chats;
+    private final TeamMapper teams;
     private final MemoryMapper memories;
     private final MemoryContextMapper context;
     private final ChatModel model;
@@ -65,10 +71,11 @@ public class MemoryExtractionService {
     private final TransactionTemplate transactions;
     private final boolean enabled;
 
-    public MemoryExtractionService(ChatMapper chats, MemoryMapper memories, MemoryContextMapper context,
+    public MemoryExtractionService(ChatMapper chats, TeamMapper teams, MemoryMapper memories, MemoryContextMapper context,
                                    ChatModel model, ObjectMapper json,
                                    TransactionTemplate transactions, @Value("${memory.worker.enabled:true}") boolean enabled) {
         this.chats = chats;
+        this.teams = teams;
         this.memories = memories;
         this.context = context;
         this.model = model;
@@ -114,6 +121,7 @@ public class MemoryExtractionService {
             transactions.executeWithoutResult(status -> {
                 // Use the same lock order as chat deletion. An expired claimant cannot publish.
                 if (chats.lockSession(job.sessionId()) == null
+                        || teams.session(job.sessionId(), job.userId()) == null
                         || memories.complete(job.messageSeq(), token, System.currentTimeMillis()) == 0) return;
                 for (Fact fact : facts) save(job, fact);
             });
@@ -132,7 +140,7 @@ public class MemoryExtractionService {
     }
 
     private List<Fact> extract(MemoryMapper.Job job) {
-        var keys = memories.recentKeys().stream().map(MemoryMapper.Memory::label).toList();
+        var keys = memories.recentKeys(job);
         String input;
         try {
             input = json.writeValueAsString(Map.of(
@@ -235,15 +243,29 @@ public class MemoryExtractionService {
                 .strip();
     }
 
+    // 复用旧库的全局唯一键。规范化的单机键不会以空格开头，原始键保存在 assets。
+    private static String storageKey(MemoryMapper.Job job, String key) {
+        if (job.teamId() == null) return key;
+        String scoped = job.teamId() + "/" + job.userId() + "/" + key;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(scoped.getBytes(StandardCharsets.UTF_8));
+            return " " + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
     private void save(MemoryMapper.Job job, Fact fact) {
-        var active = memories.findActive(fact.key());
-        Scope existingScope = context.lastScope(fact.key());
+        String key = storageKey(job, fact.key());
+        var active = memories.findActive(key);
+        Scope existingScope = context.lastScope(key);
         Scope scope = combine(existingScope, fact.scope());
         if (active == null || !normalize(active.value()).equals(normalize(fact.value()))) {
             if (active != null) memories.retire(active.id());
-            memories.insert(fact.key(), fact.label(), fact.value(), memories.lastVersion(fact.key()) + 1,
+            memories.insert(key, fact.label(), fact.value(), memories.lastVersion(key) + 1,
                     System.currentTimeMillis());
-            active = memories.findActive(fact.key());
+            active = memories.findActive(key);
+            if (job.teamId() != null) teams.createAsset(active.id(), job.teamId(), job.userId(), fact.key());
             if (scope != null) context.saveScope(active.id(), scope);
         } else if (scope != null && !scope.equals(existingScope)) {
             context.saveScope(active.id(), scope);

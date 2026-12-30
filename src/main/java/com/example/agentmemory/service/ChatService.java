@@ -3,14 +3,16 @@ package com.example.agentmemory.service;
 import com.example.agentmemory.mapper.ChatMapper;
 import com.example.agentmemory.mapper.MemoryMapper;
 import com.example.agentmemory.mapper.RecallMapper;
+import com.example.agentmemory.mapper.TeamMapper;
+import com.example.agentmemory.mapper.TeamMapper.Binding;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -24,6 +26,7 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import reactor.core.Exceptions;
 
@@ -45,6 +48,7 @@ public class ChatService {
     }
 
     private final ChatMapper mapper;
+    private final TeamMapper teams;
     private final MemoryMapper memories;
     private final RecallMapper recallCatalog;
     private final MemoryContextAssembler contextAssembler;
@@ -53,10 +57,11 @@ public class ChatService {
     private final String database;
     private final Set<String> generating = ConcurrentHashMap.newKeySet();
 
-    public ChatService(ChatMapper mapper, MemoryMapper memories, RecallMapper recallCatalog,
+    public ChatService(ChatMapper mapper, TeamMapper teams, MemoryMapper memories, RecallMapper recallCatalog,
                        MemoryContextAssembler contextAssembler, ChatModel model, TransactionTemplate transactions,
                        SqlSessionFactory sessions) {
         this.mapper = mapper;
+        this.teams = teams;
         this.memories = memories;
         this.recallCatalog = recallCatalog;
         this.contextAssembler = contextAssembler;
@@ -69,22 +74,25 @@ public class ChatService {
         return database;
     }
 
-    public List<ChatMapper.Session> listSessions() {
-        return mapper.listSessions();
+    public List<ChatMapper.Session> listSessions(String userId) {
+        return mapper.listSessions(userId);
     }
 
-    public ChatMapper.Session createSession(String title) {
-        String id = UUID.randomUUID().toString();
+    @Transactional
+    public ChatMapper.Session createSession(Binding access, String title) {
+        String id = access.sessionId();
         long now = System.currentTimeMillis();
         mapper.insertSession(id, title, now);
-        return new ChatMapper.Session(id, title, now, now, 0, null);
+        if (access.teamId() != null) teams.bindSession(access);
+        return new ChatMapper.Session(id, title, now, now, 0, null, access.teamId(), access.agentId(), access.taskId());
     }
 
-    public void rename(String sessionId, String title) {
-        if (mapper.rename(sessionId, title) == 0) throw new SessionMissing();
+    public void rename(Binding access, String title) {
+        if (mapper.rename(access.sessionId(), title) == 0) throw new SessionMissing();
     }
 
-    public void delete(String sessionId) {
+    public void delete(Binding access) {
+        String sessionId = access.sessionId();
         if (!generating.add(sessionId)) throw new SessionBusy();
         try {
             transactions.executeWithoutResult(status -> {
@@ -98,32 +106,32 @@ public class ChatService {
         }
     }
 
-    public Page messages(String sessionId, long before, int limit) {
-        if (mapper.findSessionId(sessionId) == null) throw new SessionMissing();
-        var rows = new ArrayList<>(mapper.listMessages(sessionId, before, limit + 1));
+    public Page messages(Binding access, long before, int limit) {
+        var rows = new ArrayList<>(mapper.listMessages(access.sessionId(), before, limit + 1));
         boolean hasMore = rows.size() > limit;
         if (hasMore) rows.remove(limit);
         Collections.reverse(rows);
         var replies = rows.stream().filter(row -> "assistant".equals(row.role())).map(ChatMapper.Message::seq).toList();
-        return new Page(rows, hasMore, recallDetails(replies));
+        return new Page(rows, hasMore, recallDetails(access, replies));
     }
 
-    public WriteResult append(String sessionId, String id, String role, String content) {
+    public WriteResult append(Binding access, String id, String role, String content) {
         return transactions.execute(status -> {
-            lockSession(sessionId);
-            return appendMessage(sessionId, id, role, content);
+            lockSession(access);
+            return appendMessage(access.sessionId(), id, role, content);
         });
     }
 
-    public Turn chat(String sessionId, String id, String content, ChatOptions options) {
-        return chat(sessionId, id, content, options, this::generate);
+    public Turn chat(Binding access, String id, String content, ChatOptions options) {
+        return chat(access, id, content, options, this::generate);
     }
 
-    public Turn streamChat(String sessionId, String id, String content, ChatOptions options, Consumer<String> onDelta) {
-        return chat(sessionId, id, content, options, prompt -> generateStream(prompt, onDelta));
+    public Turn streamChat(Binding access, String id, String content, ChatOptions options, Consumer<String> onDelta) {
+        return chat(access, id, content, options, prompt -> generateStream(prompt, onDelta));
     }
 
-    private Turn chat(String sessionId, String id, String content, ChatOptions options, Function<Prompt, String> generateReply) {
+    private Turn chat(Binding access, String id, String content, ChatOptions options, Function<Prompt, String> generateReply) {
+        String sessionId = access.sessionId();
         if (!generating.add(sessionId)) throw new SessionBusy();
         try {
             String replyId = "reply:" + id;
@@ -135,17 +143,12 @@ public class ChatService {
                     throw new MessageConflict();
                 }
                 var answer = saved.get(1);
-                return new Turn(saved.get(0), answer, recallDetails(List.of(answer.seq())).get(answer.seq()));
+                return new Turn(saved.get(0), answer, recallDetails(access, List.of(answer.seq())).get(answer.seq()));
             }
 
-            List<ChatMapper.Message> history;
-            if (options.independent()) {
-                if (mapper.findSessionId(sessionId) == null) throw new SessionMissing();
-                history = List.of();
-            } else {
-                history = messages(sessionId, Long.MAX_VALUE, 12).messages();
-            }
-            var recalled = contextAssembler.assemble(content, options.useMemory());
+            var history = options.independent() ? List.<ChatMapper.Message>of()
+                    : mapper.listMessages(sessionId, Long.MAX_VALUE, 12);
+            var recalled = contextAssembler.assemble(access, content, options.useMemory());
             var context = new ArrayList<Message>();
             context.add(new SystemMessage("""
                     你是小智。用简洁、自然的中文回答。对用户的个人信息、项目内部约定等专属事实，
@@ -155,10 +158,12 @@ public class ChatService {
                     """));
             // 按最近消息取上下文，完整聊天记录仍保存在数据库。
             int remaining = 5000 - content.length();
-            for (int i = history.size() - 1; i >= 0; i--) {
-                var previous = history.get(i);
+            var usedReplies = new ArrayList<Long>();
+            for (var previous : history) {
+                if (previous.role().equals("assistant") && previous.content().equals("[引用权限已失效]")) continue;
                 remaining -= previous.content().length();
                 if (remaining < 0) break;
+                if (previous.role().equals("assistant")) usedReplies.add(previous.seq());
                 context.add(1, previous.role().equals("user")
                         ? new UserMessage(previous.content()) : new AssistantMessage(previous.content()));
             }
@@ -167,7 +172,7 @@ public class ChatService {
             // 模型调用在事务外进行，等待回复时其他会话仍可读写。
             String reply = generateReply.apply(new Prompt(context));
             return transactions.execute(status -> {
-                lockSession(sessionId);
+                lockSession(access);
                 var user = appendMessage(sessionId, id, "user", content);
                 var assistant = appendMessage(sessionId, replyId, "assistant", reply);
                 if (!user.created() || !assistant.created()) throw new MessageConflict();
@@ -176,26 +181,34 @@ public class ChatService {
                 for (var citation : recalled.citations()) {
                     recallCatalog.saveCitation(replySeq, citation.number(), citation.memoryId(), citation.sourceSeq());
                 }
-                return new Turn(user.message(), assistant.message(), recallDetails(List.of(replySeq)).get(replySeq));
+                if (access.teamId() != null) {
+                    // 后续回答也可能复述前几轮的记忆，即使这一次没有开启召回。
+                    var dependencies = new HashSet<Long>();
+                    if (!usedReplies.isEmpty()) dependencies.addAll(recallCatalog.dependencies(usedReplies));
+                    recalled.citations().forEach(c -> dependencies.add(c.memoryId()));
+                    if (!dependencies.isEmpty()) recallCatalog.saveDependencies(replySeq, dependencies);
+                }
+                return new Turn(user.message(), assistant.message(), recallDetails(access, List.of(replySeq)).get(replySeq));
             });
         } finally {
             generating.remove(sessionId);
         }
     }
 
-    private Map<Long, RecallInfo> recallDetails(List<Long> replies) {
+    private Map<Long, RecallInfo> recallDetails(Binding access, List<Long> replies) {
         if (replies.isEmpty()) return Map.of();
         var runs = recallCatalog.runs(replies);
         if (runs.isEmpty()) return Map.of();
-        var citations = recallCatalog.citations(replies).stream()
+        var citations = recallCatalog.citations(access, replies).stream()
                 .collect(Collectors.groupingBy(RecallMapper.Citation::replySeq));
         return runs.stream().collect(Collectors.toMap(RecallMapper.Run::replySeq,
                 run -> new RecallInfo(run.mode(), citations.getOrDefault(run.replySeq(), List.of()))));
     }
 
-    private void lockSession(String sessionId) {
+    private void lockSession(Binding access) {
         // MySQL 锁住会话行。SQLite 使用单连接池串行执行写入。
-        if (mapper.lockSession(sessionId) == null) throw new SessionMissing();
+        if (mapper.lockSession(access.sessionId()) == null
+                || teams.session(access.sessionId(), access.userId()) == null) throw new SessionMissing();
     }
 
     private WriteResult appendMessage(String sessionId, String id, String role, String content) {
