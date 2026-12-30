@@ -1,6 +1,7 @@
 package com.example.agentmemory;
 
 import com.example.agentmemory.mapper.MemoryMapper;
+import com.example.agentmemory.mapper.TeamMapper.Binding;
 import com.example.agentmemory.service.MemoryExtractionService;
 import com.example.agentmemory.service.MilvusMemoryVectors;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -38,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.mockito.Mockito.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest(properties = "memory.worker.enabled=false")
+@SpringBootTest(properties = {"memory.worker.enabled=false", "memory.user-keys="})
 @ActiveProfiles("sqlite")
 @AutoConfigureMockMvc
 @DirtiesContext
@@ -302,7 +303,7 @@ class ChatApiTest {
         String original = "Atlas 的回归报告保留 14 天";
         seedFact(source, original);
         String question = "这次验证的产物何时清理？";
-        String key = MilvusMemoryVectors.key(memories.listCurrent().get(0));
+        String key = MilvusMemoryVectors.key(memories.listCurrent(Binding.standalone()).get(0));
         when(vectors.search(eq(question), eq(java.util.Set.of(key)), anyInt())).thenReturn(List.of(key));
         when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
             Prompt prompt = invocation.getArgument(0);

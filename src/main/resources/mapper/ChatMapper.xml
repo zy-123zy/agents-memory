@@ -9,6 +9,9 @@
             <arg column="updated_at" javaType="_long"/>
             <arg column="message_count" javaType="_int"/>
             <arg column="last_message" javaType="string"/>
+            <arg column="team_id" javaType="string"/>
+            <arg column="agent_id" javaType="string"/>
+            <arg column="task_id" javaType="string"/>
         </constructor>
     </resultMap>
 
@@ -22,12 +25,24 @@
         </constructor>
     </resultMap>
 
+    <!-- 回复可能复述已撤销的内容。预览、翻页和幂等重放都需重新检查。 -->
+    <sql id="replyContent">
+        CASE WHEN EXISTS (
+            SELECT 1 FROM reply_dependencies d WHERE d.reply_seq = m.seq AND d.memory_id NOT IN (
+                <include refid="com.example.agentmemory.mapper.TeamMapper.allowedIds">
+                    <property name="boundSession" value="m.session_id"/>
+                </include>
+            )
+        ) THEN '[引用权限已失效]' ELSE m.content END
+    </sql>
+
     <select id="listSessions" resultMap="session">
         SELECT s.id, s.title, s.created_at, s.updated_at,
                (SELECT count(*) FROM messages WHERE session_id = s.id) AS message_count,
-               (SELECT substr(content, 1, 80) FROM messages
-                WHERE session_id = s.id ORDER BY seq DESC LIMIT 1) AS last_message
-        FROM sessions s
+               (SELECT substr(<include refid="replyContent"/>, 1, 80) FROM messages m
+                WHERE m.session_id = s.id ORDER BY m.seq DESC LIMIT 1) AS last_message,
+               b.team_id, b.agent_id, b.task_id
+        <include refid="com.example.agentmemory.mapper.TeamMapper.ownSessions"/>
         ORDER BY s.updated_at DESC, s.id DESC
     </select>
 
@@ -48,10 +63,6 @@
         DELETE FROM sessions WHERE id = #{sessionId}
     </delete>
 
-    <select id="findSessionId" resultType="string">
-        SELECT id FROM sessions WHERE id = #{sessionId}
-    </select>
-
     <select id="lockSession" databaseId="MySQL" resultType="string">
         SELECT id FROM sessions WHERE id = #{sessionId} FOR UPDATE
     </select>
@@ -61,23 +72,23 @@
     </select>
 
     <select id="listMessages" resultMap="message">
-        SELECT seq, external_id, role, content, created_at
-        FROM messages
+        SELECT seq, external_id, role, <include refid="replyContent"/> AS content, created_at
+        FROM messages m
         WHERE session_id = #{sessionId} AND seq &lt; #{before}
         ORDER BY seq DESC
         LIMIT #{limit}
     </select>
 
     <select id="findTurnMessages" resultMap="message">
-        SELECT seq, external_id, role, content, created_at
-        FROM messages
+        SELECT seq, external_id, role, <include refid="replyContent"/> AS content, created_at
+        FROM messages m
         WHERE session_id = #{sessionId} AND external_id IN (#{id}, #{replyId})
         ORDER BY seq
     </select>
 
     <select id="findMessage" resultMap="message">
-        SELECT seq, external_id, role, content, created_at
-        FROM messages
+        SELECT seq, external_id, role, <include refid="replyContent"/> AS content, created_at
+        FROM messages m
         WHERE session_id = #{sessionId} AND external_id = #{id}
     </select>
 

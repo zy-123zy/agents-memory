@@ -6,7 +6,8 @@ import org.apache.ibatis.annotations.Param;
 
 @Mapper
 public interface MemoryMapper {
-    record Job(long messageSeq, String sessionId, String content, int attempts, long availableAt) {}
+    record Job(long messageSeq, String sessionId, String content, int attempts, long availableAt,
+               String teamId, String userId) {}
     record Memory(long id, String key, String label, String value, int version, boolean active, long createdAt) {}
     record Source(long messageSeq, String sessionId, String sessionTitle, String content) {}
 
@@ -19,12 +20,11 @@ public interface MemoryMapper {
     void fail(@Param("messageSeq") long messageSeq, @Param("token") String token, @Param("state") String state,
               @Param("availableAt") long availableAt, @Param("error") String error);
 
-    List<Memory> listCurrent();
-    List<Memory> recentKeys();
-    Memory find(@Param("id") long id);
+    List<Memory> listCurrent(@Param("access") TeamMapper.Binding access);
+    List<String> recentKeys(@Param("access") Job job);
     Memory findActive(@Param("key") String key);
-    List<Memory> versions(@Param("key") String key);
-    List<Source> sources(@Param("id") long id);
+    List<Memory> versions(@Param("access") TeamMapper.Binding access, @Param("id") long id);
+    List<Source> sources(@Param("access") TeamMapper.Binding access, @Param("id") long id);
     int lastVersion(@Param("key") String key);
     void retire(@Param("id") long id);
     void insert(@Param("key") String key, @Param("label") String label, @Param("value") String value,
