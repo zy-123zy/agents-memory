@@ -111,6 +111,11 @@
   <dialog id="memory-dialog" aria-labelledby="memory-title">
     <button class="icon cancel" aria-label="关闭"><svg><use href="#close"/></svg></button>
     <h2 id="memory-title">记忆</h2>
+    <div id="memory-sections" role="group" aria-label="记忆类别">
+      <button type="button" data-memory-section="facts" aria-pressed="true">事实记忆</button>
+      <button type="button" data-memory-section="projects" aria-pressed="false">项目摘要</button>
+      <button type="button" data-memory-section="preferences" aria-pressed="false">长期偏好</button>
+    </div>
     <button id="memory-back" hidden>返回记忆列表</button>
     <p id="memory-status" role="status"></p>
     <div id="memory-content"></div>

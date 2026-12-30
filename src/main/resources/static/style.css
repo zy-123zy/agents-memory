@@ -135,6 +135,11 @@ dialog input:focus { border-color: var(--teal); }
 .memory-toggle:hover, #memory-back:hover { background: #edf5f3; border-radius: 7px; }
 #memory-dialog { width: min(610px, 92vw); max-height: 84vh; overflow: auto; }
 #memory-back { padding: 5px 8px; margin: 0 0 10px -8px; color: var(--teal); }
+#memory-sections { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+#memory-sections button { padding: 7px 11px; border-radius: 8px; font-size: 14px; color: var(--muted); }
+#memory-sections button:hover, #memory-sections button[aria-pressed=true] { background: #edf5f3; color: var(--teal); }
+.memory-project + .memory-project { margin-top: 20px; }
+.memory-project h3 { padding: 8px 12px 4px; }
 #memory-status { color: var(--muted); font-size: 14px; }
 #memory-status:not(:empty) { margin-bottom: 12px; }
 .memory-row { width: 100%; text-align: left; padding: 12px; border-bottom: 1px solid var(--line); }

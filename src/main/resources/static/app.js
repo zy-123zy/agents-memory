@@ -16,6 +16,7 @@ let notification;
 let modelNote;
 let memoryView = 0;
 let memoryPoll;
+let memorySection = 'facts';
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -162,6 +163,7 @@ function renderRecall(recall) {
   const label = {
     off: '记忆已关闭',
     empty: '暂无可召回的记忆',
+    context: '使用了长期记忆',
     keyword: '关键词检索',
     hybrid: '关键词 + 向量检索'
   };
@@ -471,6 +473,7 @@ async function openMemory(id) {
   clearInterval(memoryPoll);
   const view = ++memoryView;
   $('#memory-back').hidden = false;
+  $('#memory-sections').hidden = true;
   $('#memory-content').replaceChildren();
   $('#memory-status').textContent = '正在读取来源…';
   try {
@@ -492,6 +495,14 @@ async function openMemory(id) {
   }
 }
 
+function memoryButton(memory, status = memoryStatus(memory)) {
+  const button = element('button', 'memory-row');
+  button.append(element('strong', '', memory.label), element('span', 'memory-meta', status),
+    element('span', '', memory.value));
+  button.onclick = () => openMemory(memory.id);
+  return button;
+}
+
 function showMemoryList() {
   clearInterval(memoryPoll);
   const view = ++memoryView;
@@ -499,6 +510,10 @@ function showMemoryList() {
   const content = $('#memory-content');
   $('#memory-title').textContent = '记忆';
   $('#memory-back').hidden = true;
+  $('#memory-sections').hidden = false;
+  for (const button of $('#memory-sections').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.memorySection === memorySection));
+  }
   content.replaceChildren();
   status.textContent = '正在读取记忆…';
   let shown;
@@ -507,19 +522,31 @@ function showMemoryList() {
     if (loading || !memoryDialog.open || view !== memoryView) return;
     loading = true;
     try {
-      const entries = await request('/memories');
+      const section = memorySection;
+      const response = await request(section === 'facts' ? '/memories' : '/memories/context');
       if (!memoryDialog.open || view !== memoryView) return;
-      status.textContent = entries.length ? '' : '还没有记忆。后台提取完成后会显示在这里。';
+      const entries = section === 'facts' ? response : response[section];
+      const empty = {
+        facts: '还没有记忆。后台提取完成后会显示在这里。',
+        projects: '还没有项目摘要。包含明确项目名的有效事实会整理到这里。',
+        preferences: '还没有长期偏好。同一偏好在至少两个会话得到确认后会显示在这里。'
+      };
+      status.textContent = entries.length ? '' : empty[section];
       const snapshot = JSON.stringify(entries);
       if (snapshot === shown) return;
       shown = snapshot;
-      content.replaceChildren(...entries.map(memory => {
-        const button = element('button', 'memory-row');
-        button.append(element('strong', '', memory.label), element('span', 'memory-meta', memoryStatus(memory)),
-          element('span', '', memory.value));
-        button.onclick = () => openMemory(memory.id);
-        return button;
-      }));
+      if (section === 'projects') {
+        content.replaceChildren(...entries.map(project => {
+          const group = element('section', 'memory-project');
+          group.append(element('h3', '', project.name), ...project.facts.map(memory => memoryButton(memory)));
+          return group;
+        }));
+      } else if (section === 'preferences') {
+        content.replaceChildren(...entries.map(({ memory, sourceSessions }) =>
+          memoryButton(memory, memoryStatus(memory) + ' · ' + sourceSessions + ' 个会话确认')));
+      } else {
+        content.replaceChildren(...entries.map(memory => memoryButton(memory)));
+      }
     } catch (error) {
       if (memoryDialog.open && view === memoryView) status.textContent = error.message;
     } finally {
@@ -534,6 +561,12 @@ $('#show-memories').onclick = () => {
   memoryDialog.showModal();
   showMemoryList();
 };
+for (const button of $('#memory-sections').children) {
+  button.onclick = () => {
+    memorySection = button.dataset.memorySection;
+    showMemoryList();
+  };
+}
 $('#memory-back').onclick = showMemoryList;
 memoryDialog.onclose = () => {
   ++memoryView;
