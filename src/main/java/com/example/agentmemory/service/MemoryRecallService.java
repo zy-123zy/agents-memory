@@ -1,7 +1,6 @@
 package com.example.agentmemory.service;
 
 import com.example.agentmemory.mapper.MemoryMapper;
-import com.example.agentmemory.mapper.RecallMapper;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -17,37 +16,32 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class MemoryRecallService {
-    public record Match(int number, MemoryMapper.Memory memory, MemoryMapper.Source source) {}
-    public record Result(String mode, List<Match> matches) {}
+    public record Result(String mode, List<MemoryMapper.Memory> matches) {}
     private record Document(String key, int length, Map<String, Integer> terms) {}
 
     private static final int CANDIDATES = 12;
     private static final int MAX_MATCHES = 3;
     private static final Pattern WORDS = Pattern.compile("\\p{IsHan}+|[\\p{IsLatin}\\p{N}]+");
 
-    private final RecallMapper catalog;
     private final MilvusMemoryVectors vectors;
 
-    public MemoryRecallService(RecallMapper catalog, MilvusMemoryVectors vectors) {
-        this.catalog = catalog;
+    public MemoryRecallService(MilvusMemoryVectors vectors) {
         this.vectors = vectors;
     }
 
-    public Result recall(String question) {
+    public Result recall(String question, List<MemoryMapper.Memory> eligible) {
         var candidates = new LinkedHashMap<String, MemoryMapper.Memory>();
-        for (var memory : catalog.activeMemories()) candidates.put(MilvusMemoryVectors.key(memory), memory);
+        for (var memory : eligible) candidates.put(MilvusMemoryVectors.key(memory), memory);
         if (candidates.isEmpty()) return new Result("empty", List.of());
 
         var keywords = keywordRanks(question, candidates);
         var semantic = vectors.search(question, candidates.keySet(), CANDIDATES);
         var ordered = semantic == null ? keywords : fuse(keywords, semantic);
-        var matches = new ArrayList<Match>();
+        var matches = new ArrayList<MemoryMapper.Memory>();
         for (String key : ordered) {
             var candidate = candidates.get(key);
             if (candidate == null) continue;
-            var source = catalog.latestActiveSource(candidate.id());
-            if (source == null) continue;
-            matches.add(new Match(matches.size() + 1, candidate, source));
+            matches.add(candidate);
             if (matches.size() == MAX_MATCHES) break;
         }
         return new Result(semantic == null ? "keyword" : "hybrid", List.copyOf(matches));
