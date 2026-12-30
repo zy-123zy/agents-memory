@@ -48,6 +48,7 @@
       <button class="icon" id="rename" title="重命名会话" aria-label="重命名会话" hidden><svg><use href="#edit"/></svg></button>
       <span class="spacer"></span>
       <span id="count"></span>
+      <button id="show-memories" class="memory-toggle">记忆</button>
       <button class="icon" id="details" title="会话详情" aria-label="会话详情" hidden><svg><use href="#info"/></svg></button>
       <button class="icon" id="delete-session" title="删除会话" aria-label="删除会话" hidden><svg><use href="#trash"/></svg></button>
     </header>
@@ -102,6 +103,13 @@
       <p id="delete-description"></p>
       <div class="actions"><button type="button" class="cancel" autofocus>取消</button><button id="confirm-delete">删除</button></div>
     </form>
+  </dialog>
+  <dialog id="memory-dialog" aria-labelledby="memory-title">
+    <button class="icon cancel" aria-label="关闭"><svg><use href="#close"/></svg></button>
+    <h2 id="memory-title">记忆</h2>
+    <button id="memory-back" hidden>返回记忆列表</button>
+    <p id="memory-status" role="status"></p>
+    <div id="memory-content"></div>
   </dialog>
   <div id="notice" role="alert" hidden></div>
 </body>

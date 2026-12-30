@@ -3,6 +3,7 @@ const historyPanel = $('#history');
 const input = $('#text');
 const editor = $('#editor');
 const deleteDialog = $('#delete-dialog');
+const memoryDialog = $('#memory-dialog');
 const drafts = new Map();
 let sessions = [];
 let current;
@@ -11,6 +12,8 @@ let selection = 0;
 let editingId;
 let notification;
 let modelNote;
+let memoryView = 0;
+let memoryPoll;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -42,7 +45,9 @@ async function request(path, method = 'GET', data, onDelta) {
   let response;
   const status = $('#status');
   try {
-    response = await fetch(path === '/model' ? path : '/sessions' + path, {
+    const url = path === '/model' || path === '/memories' || path.startsWith('/memories/')
+      ? path : '/sessions' + path;
+    response = await fetch(url, {
       method,
       headers: data && { 'Content-Type': 'application/json' },
       body: data && JSON.stringify(data),
@@ -419,6 +424,83 @@ $('#delete-form').onsubmit = async event => {
   }
 };
 
+function memoryStatus(memory) {
+  return '第 ' + memory.version + ' 版 · ' + (memory.active ? '生效中' : '历史版本');
+}
+
+async function openMemory(id) {
+  clearInterval(memoryPoll);
+  const view = ++memoryView;
+  $('#memory-back').hidden = false;
+  $('#memory-content').replaceChildren();
+  $('#memory-status').textContent = '正在读取来源…';
+  try {
+    const versions = await request('/memories/' + id);
+    if (!memoryDialog.open || view !== memoryView) return;
+    $('#memory-status').textContent = '';
+    $('#memory-title').textContent = versions[0].memory.label;
+    for (const { memory, sources } of versions) {
+      const section = element('section', 'memory-version');
+      section.append(element('h3', '', memory.value), element('p', 'memory-meta', memoryStatus(memory)));
+      for (const source of sources) {
+        section.append(element('p', 'memory-meta', source.sessionTitle),
+          element('blockquote', '', source.content));
+      }
+      $('#memory-content').append(section);
+    }
+  } catch (error) {
+    if (memoryDialog.open && view === memoryView) $('#memory-status').textContent = error.message;
+  }
+}
+
+function showMemoryList() {
+  clearInterval(memoryPoll);
+  const view = ++memoryView;
+  const status = $('#memory-status');
+  const content = $('#memory-content');
+  $('#memory-title').textContent = '记忆';
+  $('#memory-back').hidden = true;
+  content.replaceChildren();
+  status.textContent = '正在读取记忆…';
+  let shown;
+  let loading = false;
+  async function refresh() {
+    if (loading || !memoryDialog.open || view !== memoryView) return;
+    loading = true;
+    try {
+      const entries = await request('/memories');
+      if (!memoryDialog.open || view !== memoryView) return;
+      status.textContent = entries.length ? '' : '还没有记忆。后台提取完成后会显示在这里。';
+      const snapshot = JSON.stringify(entries);
+      if (snapshot === shown) return;
+      shown = snapshot;
+      content.replaceChildren(...entries.map(memory => {
+        const button = element('button', 'memory-row');
+        button.append(element('strong', '', memory.label), element('span', 'memory-meta', memoryStatus(memory)),
+          element('span', '', memory.value));
+        button.onclick = () => openMemory(memory.id);
+        return button;
+      }));
+    } catch (error) {
+      if (memoryDialog.open && view === memoryView) status.textContent = error.message;
+    } finally {
+      loading = false;
+    }
+  }
+  refresh();
+  memoryPoll = setInterval(refresh, 3000);
+}
+
+$('#show-memories').onclick = () => {
+  memoryDialog.showModal();
+  showMemoryList();
+};
+$('#memory-back').onclick = showMemoryList;
+memoryDialog.onclose = () => {
+  ++memoryView;
+  clearInterval(memoryPoll);
+};
+
 for (const button of document.querySelectorAll('.create')) button.onclick = () => editTitle();
 for (const button of document.querySelectorAll('.cancel')) button.onclick = () => button.closest('dialog').close();
 $('#rename').onclick = () => editTitle(current);
@@ -457,7 +539,7 @@ try {
   sessions = sessionList;
   $('#storage').textContent = config.database === 'MySQL' ? 'MySQL · agent_memory' : 'SQLite · agent-memory.db';
   modelNote = config.provider === 'deepseek'
-    ? config.model + ' · 当前问题和本会话近期消息将发送至 DeepSeek'
+    ? config.model + ' · DeepSeek 生成回复并从用户消息提取记忆'
     : 'Ollama · ' + config.model + ' · 仅使用当前会话的近期消息';
   renderList();
   if (sessions.length) {
