@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.agentmemory.mapper.MemoryMapper">
+    <sql id="memoryColumns">
+        id, fact_key, label, fact_value, version, CASE WHEN active_key IS NULL THEN 0 ELSE 1 END AS active, created_at
+    </sql>
+
+    <insert id="enqueue">
+        INSERT INTO memory_jobs (message_seq) VALUES (#{messageSeq})
+    </insert>
+
+    <select id="nextJob" resultType="com.example.agentmemory.mapper.MemoryMapper$Job">
+        SELECT j.message_seq, m.session_id, m.content, j.attempts, j.available_at
+        FROM memory_jobs j JOIN messages m ON m.seq = j.message_seq
+        WHERE j.state IN ('pending', 'running')
+        ORDER BY j.message_seq LIMIT 1
+    </select>
+
+    <update id="claim">
+        UPDATE memory_jobs
+        SET state = 'running', attempts = attempts + 1, available_at = #{leaseUntil}, lease_token = #{token}
+        WHERE message_seq = #{messageSeq} AND state IN ('pending', 'running')
+          AND available_at &lt;= #{now} AND attempts = #{attempts}
+    </update>
+
+    <update id="expire">
+        UPDATE memory_jobs
+        SET state = 'failed', lease_token = NULL, last_error = 'lease_expired'
+        WHERE message_seq = #{messageSeq} AND state = 'running'
+          AND available_at &lt;= #{now} AND attempts &gt;= #{maxAttempts}
+    </update>
+
+    <update id="complete">
+        UPDATE memory_jobs
+        SET state = 'done', lease_token = NULL, last_error = NULL, available_at = 0
+        WHERE message_seq = #{messageSeq} AND state = 'running'
+          AND lease_token = #{token} AND available_at &gt; #{now}
+    </update>
+
+    <update id="fail">
+        UPDATE memory_jobs
+        SET state = #{state}, lease_token = NULL, available_at = #{availableAt}, last_error = #{error}
+        WHERE message_seq = #{messageSeq} AND state = 'running' AND lease_token = #{token}
+    </update>
+
+    <select id="listCurrent" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
+        SELECT <include refid="memoryColumns"/> FROM memories
+        WHERE active_key IS NOT NULL
+           OR (active_key IS NULL AND NOT EXISTS (
+               SELECT 1 FROM memories newer WHERE newer.fact_key = memories.fact_key AND newer.version &gt; memories.version
+           ))
+        ORDER BY active DESC, id DESC
+    </select>
+
+    <select id="recentKeys" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
+        SELECT <include refid="memoryColumns"/> FROM memories
+        WHERE active_key IS NOT NULL ORDER BY id DESC LIMIT 30
+    </select>
+
+    <select id="find" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
+        SELECT <include refid="memoryColumns"/> FROM memories WHERE id = #{id}
+    </select>
+
+    <select id="findActive" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
+        SELECT <include refid="memoryColumns"/> FROM memories WHERE active_key = #{key}
+    </select>
+
+    <select id="versions" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
+        SELECT <include refid="memoryColumns"/> FROM memories WHERE fact_key = #{key} ORDER BY version DESC
+    </select>
+
+    <select id="sources" resultType="com.example.agentmemory.mapper.MemoryMapper$Source">
+        SELECT m.seq, m.session_id, s.title, m.content
+        FROM memory_sources ms JOIN messages m ON m.seq = ms.message_seq
+        JOIN sessions s ON s.id = m.session_id
+        WHERE ms.memory_id = #{id} ORDER BY m.seq
+    </select>
+
+    <select id="lastVersion" resultType="int">
+        SELECT COALESCE(MAX(version), 0) FROM memories WHERE fact_key = #{key}
+    </select>
+
+    <update id="retire">
+        UPDATE memories SET active_key = NULL WHERE id = #{id}
+    </update>
+
+    <insert id="insert">
+        INSERT INTO memories (fact_key, active_key, label, fact_value, version, created_at)
+        VALUES (#{key}, #{key}, #{label}, #{value}, #{version}, #{now})
+    </insert>
+
+    <insert id="link">
+        INSERT INTO memory_sources (memory_id, message_seq) VALUES (#{memoryId}, #{messageSeq})
+    </insert>
+
+    <delete id="deleteUnsharedMemories">
+        DELETE FROM memories
+        WHERE id IN (
+            SELECT ms.memory_id FROM memory_sources ms JOIN messages m ON m.seq = ms.message_seq
+            WHERE m.session_id = #{sessionId}
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM memory_sources ms JOIN messages m ON m.seq = ms.message_seq
+            WHERE ms.memory_id = memories.id AND m.session_id &lt;&gt; #{sessionId}
+        )
+    </delete>
+</mapper>
