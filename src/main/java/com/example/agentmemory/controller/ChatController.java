@@ -31,7 +31,12 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 @RestController
 public class ChatController {
     public record SessionInput(@NotBlank @Size(max = 80) String title) {}
-    public record ChatInput(@NotNull UUID id, @NotBlank @Size(max = 5000) String content) {}
+    public record ChatInput(@NotNull UUID id, @NotBlank @Size(max = 5000) String content,
+                            boolean useMemory, boolean independent) {
+        ChatService.ChatOptions options() {
+            return new ChatService.ChatOptions(useMemory, independent);
+        }
+    }
     public record MessageInput(
             @NotBlank @Size(max = 128) String id,
             @NotBlank @Pattern(regexp = "user|assistant") String role,
@@ -58,7 +63,7 @@ public class ChatController {
 
     @PostMapping("/sessions/{sessionId}/chat")
     public ChatService.Turn chat(@PathVariable String sessionId, @Valid @RequestBody ChatInput input) {
-        return service.chat(sessionId, input.id().toString(), input.content());
+        return service.chat(sessionId, input.id().toString(), input.content(), input.options());
     }
 
     @PostMapping("/sessions/{sessionId}/chat/stream")
@@ -66,7 +71,7 @@ public class ChatController {
                                                            @Valid @RequestBody ChatInput input) {
         StreamingResponseBody body = output -> {
             try {
-                var turn = service.streamChat(sessionId, input.id().toString(), input.content(),
+                var turn = service.streamChat(sessionId, input.id().toString(), input.content(), input.options(),
                         delta -> writeDelta(output, delta));
                 writeEvent(output, Map.of("type", "done", "turn", turn));
             } catch (ChatService.SessionBusy error) {
