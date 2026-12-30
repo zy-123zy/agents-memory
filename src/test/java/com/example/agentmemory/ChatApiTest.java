@@ -367,6 +367,125 @@ class ChatApiTest {
                 .andExpect(jsonPath("$.recallByMessage['" + seq + "'].sources").isEmpty());
     }
 
+    @Test
+    void projectSummaryUsesCurrentVersionsAndStaysWithinTheNamedProject() throws Exception {
+        String atlas = create("Atlas 原话");
+        String orion = create("Orion 原话");
+        String retentionKey = "Atlas 回归报告保留期";
+        String reviewKey = "Atlas 发布审批";
+        String first = "Atlas 回归报告保留 14 天";
+        String review = "Atlas 发布前要 Reviewer 确认";
+        String correction = "更正一下，Atlas 回归报告改为保留 7 天";
+        String orionRule = "Orion 发布前由维护者确认";
+        extractFact(atlas, first, fact(retentionKey, "14 天"));
+        extractFact(atlas, review, Map.of("key", reviewKey, "value", "Reviewer 确认",
+                "kind", "project", "project", "Atlas"));
+        extractFact(orion, orionRule, Map.of("key", "Orion 发布审批", "value", "维护者确认",
+                "kind", "project", "project", "Orion"));
+        api.perform(get("/memories/context"))
+                .andExpect(jsonPath("$.projects[?(@.name == 'Atlas')].facts[*].value",
+                        org.hamcrest.Matchers.containsInAnyOrder("14 天", "Reviewer 确认")));
+
+        String question = "接手 Atlas 发布前，我要知道什么？";
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            assertThat(prompt.getInstructions().get(1).getText())
+                    .contains("项目摘要", "14 天", "Reviewer 确认").doesNotContain("Orion", "维护者确认");
+            return response("报告保留 14 天，发布前由 Reviewer 确认。");
+        });
+        var answer = recallChat(create("Atlas 第一次提问"), UUID.randomUUID().toString(), question, true)
+                .andExpect(jsonPath("$.recall.sources[*].content", org.hamcrest.Matchers.containsInAnyOrder(first, review)))
+                .andReturn().getResponse();
+        long questionSeq = json.readTree(answer.getContentAsByteArray()).at("/user/seq").asLong();
+        reset(model);
+        when(model.call(any(Prompt.class))).thenReturn(extractionResult(questionSeq, List.of()));
+        extraction.processNext();
+        reset(model);
+
+        extractFact(atlas, correction, Map.of("key", retentionKey, "value", "7 天",
+                "kind", "project", "project", "Atlas"));
+        api.perform(get("/memories/context"))
+                .andExpect(jsonPath("$.projects[?(@.name == 'Atlas')].facts[*].value",
+                        org.hamcrest.Matchers.containsInAnyOrder("7 天", "Reviewer 确认")));
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            var instructions = prompt.getInstructions();
+            String last = instructions.get(instructions.size() - 1).getText();
+            if (last.contains("Nova")) {
+                assertThat(instructions).hasSize(2);
+                return response("我没有找到 Nova 的发布规定。");
+            }
+            String context = instructions.get(1).getText();
+            if (last.contains("Orion")) {
+                assertThat(context).contains("Orion", "维护者确认").doesNotContain("Atlas", "Reviewer", "7 天");
+                return response("Orion 发布前由维护者确认。");
+            }
+            assertThat(context).contains("Atlas", "7 天", "Reviewer 确认").doesNotContain("14 天", "Orion");
+            return response("报告保留 7 天，发布前由 Reviewer 确认。");
+        });
+        recallChat(create("Atlas 更正后提问"), UUID.randomUUID().toString(), question, true)
+                .andExpect(jsonPath("$.recall.sources[*].content", org.hamcrest.Matchers.containsInAnyOrder(correction, review)));
+        recallChat(create("Orion 提问"), UUID.randomUUID().toString(), "接手 Orion 发布前，我要知道什么？", true)
+                .andExpect(jsonPath("$.recall.sources[0].content").value(orionRule));
+        recallChat(create("Nova 提问"), UUID.randomUUID().toString(), "接手 Nova 发布前，我要知道什么？", true)
+                .andExpect(jsonPath("$.recall.sources").isEmpty());
+    }
+
+    @Test
+    void preferencesNeedEvidenceFromDistinctSessionsAndDisappearWhenEvidenceIsRemoved() throws Exception {
+        String first = create("第一次确认偏好");
+        String second = create("另一个项目的偏好");
+        var preference = Map.of("key", "汇报结构", "value", "先给结论", "kind", "preference");
+        extractFact(first, "我长期偏好汇报时先给结论", preference);
+        extractFact(first, "我的汇报习惯是先说结论", preference);
+        api.perform(get("/memories/context")).andExpect(jsonPath("$.preferences").isEmpty());
+
+        String original = "换到 Orion 项目后，我仍然希望各项目汇报都先给结论";
+        extractFact(second, original, preference);
+        api.perform(get("/memories/context"))
+                .andExpect(jsonPath("$.preferences[0].memory.value").value("先给结论"))
+                .andExpect(jsonPath("$.preferences[0].sourceSessions").value(2));
+        when(model.call(any(Prompt.class))).thenAnswer(invocation -> {
+            Prompt prompt = invocation.getArgument(0);
+            assertThat(prompt.getInstructions().get(1).getText()).contains("长期偏好", "汇报结构", "先给结论");
+            return response("先说结论。");
+        });
+        recallChat(create("换项目仍沿用偏好"), UUID.randomUUID().toString(), "帮我写一份 Nova 项目的汇报", true)
+                .andExpect(jsonPath("$.recall.mode").value("context"))
+                .andExpect(jsonPath("$.recall.sources[0].content").value(original));
+
+        api.perform(delete(second)).andExpect(status().isNoContent());
+        api.perform(get("/memories/context")).andExpect(jsonPath("$.preferences").isEmpty());
+    }
+
+    @Test
+    void personalInterestsCombineAcrossSessionsDespiteInconsistentExtraction() throws Exception {
+        String first = create("兴趣确认 A");
+        String second = create("兴趣确认 B");
+        String statement = "我喜欢打游戏";
+        var firstExtraction = Map.of("key", "用户兴趣爱好", "value", "喜欢打游戏", "kind", "general");
+        extractFact(first, statement, firstExtraction);
+        extractFact(first, statement, firstExtraction);
+        api.perform(get("/memories/context")).andExpect(jsonPath("$.preferences").isEmpty());
+
+        extractFact(second, statement, Map.of("key", "个人爱好", "value", "打游戏", "kind", "general"));
+        extractFact(second, "我喜欢睡觉", Map.of("key", "用户兴趣爱好：睡觉", "value", "睡觉", "kind", "preference"));
+        api.perform(get("/memories")).andExpect(jsonPath("$.length()").value(2));
+        api.perform(get("/memories/context"))
+                .andExpect(jsonPath("$.preferences.length()").value(1))
+                .andExpect(jsonPath("$.preferences[0].memory.value").value("打游戏"))
+                .andExpect(jsonPath("$.preferences[0].memory.version").value(1))
+                .andExpect(jsonPath("$.preferences[0].sourceSessions").value(2));
+    }
+
+    private void extractFact(String session, String text, Map<String, String> fact) throws Exception {
+        long seq = enqueue(session, UUID.randomUUID().toString(), text);
+        when(model.call(any(Prompt.class))).thenReturn(extractionResult(seq, List.of(fact)));
+        extraction.processNext();
+        assertThat(jobState(seq)).isEqualTo("done");
+        reset(model);
+    }
+
     private void seedFact(String source, String original) throws Exception {
         long seq = enqueue(source, "seed", original);
         when(model.call(any(Prompt.class)))

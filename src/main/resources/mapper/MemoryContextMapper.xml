@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.agentmemory.mapper.MemoryContextMapper">
+    <resultMap id="memory" type="com.example.agentmemory.mapper.MemoryMapper$Memory">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="fact_key" javaType="string"/>
+            <arg column="label" javaType="string"/>
+            <arg column="fact_value" javaType="string"/>
+            <arg column="version" javaType="_int"/>
+            <arg column="active" javaType="_boolean"/>
+            <arg column="created_at" javaType="_long"/>
+        </constructor>
+    </resultMap>
+    <resultMap id="scope" type="com.example.agentmemory.mapper.MemoryContextMapper$Scope">
+        <constructor>
+            <arg column="kind" javaType="string"/>
+            <arg column="project_key" javaType="string"/>
+            <arg column="project_name" javaType="string"/>
+        </constructor>
+    </resultMap>
+    <resultMap id="fact" type="com.example.agentmemory.mapper.MemoryContextMapper$Fact">
+        <constructor>
+            <idArg javaType="com.example.agentmemory.mapper.MemoryMapper$Memory" resultMap="memory"/>
+            <arg javaType="com.example.agentmemory.mapper.MemoryContextMapper$Scope" resultMap="scope"/>
+            <arg column="source_sessions" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <select id="lastScope" resultMap="scope">
+        SELECT s.kind, s.project_key, s.project_name
+        FROM memories m JOIN memory_scopes s ON s.memory_id = m.id
+        WHERE m.fact_key = #{key}
+        ORDER BY m.version DESC LIMIT 1
+    </select>
+
+    <insert id="saveScope" databaseId="MySQL">
+        INSERT INTO memory_scopes (memory_id, kind, project_key, project_name)
+        VALUES (#{memoryId}, #{scope.kind}, #{scope.projectKey}, #{scope.projectName}) AS incoming
+        ON DUPLICATE KEY UPDATE kind = incoming.kind, project_key = incoming.project_key, project_name = incoming.project_name
+    </insert>
+
+    <insert id="saveScope">
+        INSERT INTO memory_scopes (memory_id, kind, project_key, project_name)
+        VALUES (#{memoryId}, #{scope.kind}, #{scope.projectKey}, #{scope.projectName})
+        ON CONFLICT (memory_id) DO UPDATE SET kind = excluded.kind, project_key = excluded.project_key,
+                                            project_name = excluded.project_name
+    </insert>
+
+    <select id="activeFacts" resultMap="fact">
+        SELECT m.id, m.fact_key, m.label, m.fact_value, m.version, 1 AS active, m.created_at,
+               s.kind, s.project_key, s.project_name,
+               CASE WHEN s.kind = 'preference' THEN (
+                   SELECT COUNT(DISTINCT msg.session_id)
+                   FROM memory_sources source JOIN messages msg ON msg.seq = source.message_seq
+                   WHERE source.memory_id = m.id
+               ) ELSE 0 END AS source_sessions
+        FROM memories m LEFT JOIN memory_scopes s ON s.memory_id = m.id
+        WHERE m.active_key IS NOT NULL
+        ORDER BY m.id DESC
+    </select>
+</mapper>

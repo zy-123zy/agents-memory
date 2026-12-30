@@ -1,6 +1,7 @@
 package com.example.agentmemory.controller;
 
 import com.example.agentmemory.mapper.MemoryMapper;
+import com.example.agentmemory.service.MemoryContextCatalog;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
@@ -14,14 +15,21 @@ public class MemoryController {
     public record Version(MemoryMapper.Memory memory, List<MemoryMapper.Source> sources) {}
 
     private final MemoryMapper memories;
+    private final MemoryContextCatalog catalog;
 
-    public MemoryController(MemoryMapper memories) {
+    public MemoryController(MemoryMapper memories, MemoryContextCatalog catalog) {
         this.memories = memories;
+        this.catalog = catalog;
     }
 
     @GetMapping("/memories")
     public List<MemoryMapper.Memory> list() {
         return memories.listCurrent();
+    }
+
+    @GetMapping("/memories/context")
+    public MemoryContextCatalog.Overview context() {
+        return catalog.overview();
     }
 
     @GetMapping("/memories/{id}")
