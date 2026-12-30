@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Memory · 会话记录</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5z M2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+    <symbol id="add" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M6 4h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-6 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z"/></symbol>
+    <symbol id="database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="m15 5 4 4m-1-7 4 4L8 20l-5 1 1-5z"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7"/></symbol>
+    <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.3"/></symbol>
+    <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21v-1a7.5 5 0 0 1 15 0v1"/></symbol>
+    <symbol id="bot" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 7V3H9M2 12v3m20-3v3M9 12v2m6-2v2"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2"/></symbol>
+  </svg>
+  <button id="shade" aria-label="收起会话列表" tabindex="-1"></button>
+  <aside id="sidebar" aria-label="会话导航">
+    <div class="brand">
+      <svg><use href="#layers"/></svg>Agent Memory
+      <button class="icon collapse" aria-label="收起会话列表" title="收起会话列表"><svg><use href="#panel"/></svg></button>
+    </div>
+    <button class="create"><svg><use href="#add"/></svg>新建会话</button>
+    <label class="searchbox">
+      <svg><use href="#search"/></svg>
+      <input type="search" id="filter" placeholder="搜索会话" aria-label="搜索会话名称">
+    </label>
+    <div class="list-label">最近会话<span id="total"></span></div>
+    <nav id="sessions" aria-label="最近会话"></nav>
+    <canvas id="waves" aria-hidden="true"></canvas>
+    <footer><svg><use href="#database"/></svg><span id="storage">本地存储</span><span id="status" role="status">连接中</span></footer>
+  </aside>
+  <main>
+    <header>
+      <button class="icon expand" title="打开会话列表" aria-label="打开会话列表"><svg><use href="#panel"/></svg></button>
+      <h1 id="heading">会话记录</h1>
+      <button class="icon" id="rename" title="重命名会话" aria-label="重命名会话" hidden><svg><use href="#edit"/></svg></button>
+      <span class="spacer"></span>
+      <span id="count"></span>
+      <button class="icon" id="details" title="会话详情" aria-label="会话详情" hidden><svg><use href="#info"/></svg></button>
+      <button class="icon" id="delete-session" title="删除会话" aria-label="删除会话" hidden><svg><use href="#trash"/></svg></button>
+    </header>
+    <div id="history" tabindex="0" aria-label="聊天记录">
+      <div class="column">
+        <button id="earlier" hidden>加载更早的消息</button>
+        <div id="messages"></div>
+        <div id="pending" hidden role="status">
+          <div class="message user"><div class="message-body"><p class="bubble"></p></div></div>
+          <p>小智正在思考…</p>
+          <div class="message assistant" hidden><div class="message-body"><p class="bubble"></p></div></div>
+        </div>
+      </div>
+      <div id="empty" hidden>
+        <div class="empty-symbol"><svg><use href="#chat"/></svg></div>
+        <h2></h2><p></p>
+        <button class="create"><svg><use href="#add"/></svg>新建会话</button>
+      </div>
+    </div>
+    <div class="column bottom" hidden>
+      <form id="composer">
+        <textarea id="text" rows="2" maxlength="10000" placeholder="输入消息…" aria-label="输入消息"></textarea>
+        <div class="toolbar">
+          <div id="roles" role="group" aria-label="消息模式">
+            <button type="button" data-role="chat" aria-pressed="true"><svg><use href="#bot"/></svg>AI 对话</button>
+            <button type="button" data-role="user" aria-pressed="false">录入提问</button>
+            <button type="button" data-role="assistant" aria-pressed="false">录入回复</button>
+          </div>
+          <span class="spacer"></span>
+          <span id="hint">Enter 发送 · Shift + Enter 换行</span>
+          <button id="send" type="submit" aria-label="发送" title="发送" disabled><svg><use href="#arrow"/></svg></button>
+        </div>
+      </form>
+      <p class="note"></p>
+    </div>
+  </main>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <form id="title-form">
+      <h2 id="editor-title"></h2>
+      <label>会话名称<input id="name" required maxlength="80" autofocus autocomplete="off" placeholder="例如：Atlas 项目讨论"></label>
+      <div class="actions"><button type="button" class="cancel">取消</button><button id="confirm">创建</button></div>
+    </form>
+  </dialog>
+  <dialog id="info-dialog" aria-labelledby="info-title">
+    <button class="icon cancel" aria-label="关闭"><svg><use href="#close"/></svg></button>
+    <h2 id="info-title">会话详情</h2>
+    <dl id="metadata"></dl>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">
+    <form id="delete-form">
+      <h2 id="delete-title">删除会话</h2>
+      <p id="delete-description"></p>
+      <div class="actions"><button type="button" class="cancel" autofocus>取消</button><button id="confirm-delete">删除</button></div>
+    </form>
+  </dialog>
+  <div id="notice" role="alert" hidden></div>
+</body>
+</html>
