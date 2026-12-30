@@ -2,6 +2,7 @@ package com.example.agentmemory.service;
 
 import com.example.agentmemory.mapper.MemoryMapper.Memory;
 import com.example.agentmemory.mapper.RecallMapper;
+import com.example.agentmemory.mapper.TeamMapper.Binding;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
@@ -42,9 +43,9 @@ public class MemoryContextAssembler {
         this.maxBytes = maxBytes;
     }
 
-    public Context assemble(String question, boolean enabled) {
+    public Context assemble(Binding access, String question, boolean enabled) {
         if (!enabled) return new Context("off", "", List.of());
-        var selection = catalog.select(question);
+        var selection = catalog.select(access, question);
         var related = recall.recall(question, selection.searchable());
         var ranks = new HashMap<Long, Integer>();
         for (int i = 0; i < related.matches().size(); i++) ranks.put(related.matches().get(i).id(), i);
@@ -60,10 +61,10 @@ public class MemoryContextAssembler {
                 .map(memory -> new Candidate("长期偏好", null, memory)).forEach(candidates::add);
         candidates.addAll(project.subList(coreProjectFacts, project.size()));
         if (!project.isEmpty()) candidates.addAll(facts);
-        return pack(related.mode(), candidates);
+        return pack(access, related.mode(), candidates);
     }
 
-    private Context pack(String mode, List<Candidate> candidates) {
+    private Context pack(Binding access, String mode, List<Candidate> candidates) {
         var included = new HashSet<Long>();
         var entries = new ArrayList<Map<String, Object>>();
         var citations = new ArrayList<Citation>();
@@ -71,7 +72,7 @@ public class MemoryContextAssembler {
         for (var candidate : candidates) {
             var memory = candidate.memory();
             if (included.contains(memory.id())) continue;
-            var source = sources.latestActiveSource(memory.id());
+            var source = sources.latestActiveSource(access, memory.id());
             if (source == null) continue;
             int number = citations.size() + 1;
             var entry = new LinkedHashMap<String, Object>();
@@ -88,7 +89,7 @@ public class MemoryContextAssembler {
             }
             text = proposed;
             included.add(memory.id());
-            citations.add(new Citation(number, memory.id(), source.messageSeq()));
+            citations.add(new Citation(number, memory.id(), source));
         }
         String effectiveMode = "empty".equals(mode) && !citations.isEmpty() ? "context" : mode;
         return new Context(effectiveMode, text, List.copyOf(citations));

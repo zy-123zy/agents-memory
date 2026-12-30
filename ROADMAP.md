@@ -1,6 +1,6 @@
 # 从零实现一个团队 Agent Memory
 
-按一人每周投入 8–10 小时设计。第 3 周交付个人记忆 MVP，第 6 周交付可共享、可撤回的团队记忆，第 10 周交付包含四类资产的演示版。每周以可重跑的验收为进度依据。
+按一人每周投入 8–10 小时设计。第 3 周交付个人记忆 MVP，第 5 周交付可共享、可撤回的团队记忆，第 10 周交付包含四类资产的演示版。每周以可重跑的验收为进度依据。
 
 ## 一、先定最终演示
 
@@ -48,7 +48,7 @@ Skill 的内容以 `SKILL.md`、资源文件和版本组织，源码支持版本
 
 ## 三、自己的实现边界
 
-学习版用 TypeScript、Hono、`node:sqlite`、Vitest。先取一个 Web 进程和一个可独立启动的 worker，共用一个本地 SQLite 文件。模块按 `memory`、`retrieval`、`agent`、`assets`、`knowledge` 组织。先写 CLI 和 mock 模型，用真实模型跑少量效果用例。第 5 周开放一个 OpenAI Chat Completions 入口，第 10 周加 React 管理页。Codex 的 Responses 协议可作为毕业后的兼容练习。[腾讯 Codex 接入说明](https://github.com/TencentCloud/TencentDB-Agent-Memory/blob/0854b0694f43bbcfc20496f7730b50a9f42c702a/agents/codex/README.md)
+学习版用 TypeScript、Hono、`node:sqlite`、Vitest。先取一个 Web 进程和一个可独立启动的 worker，共用一个本地 SQLite 文件。模块按 `memory`、`retrieval`、`agent`、`assets`、`knowledge` 组织。先写 CLI 和 mock 模型，用真实模型跑少量效果用例。第 6 周开放一个 OpenAI Chat Completions 入口，第 10 周加 React 管理页。Codex 的 Responses 协议可作为毕业后的兼容练习。[腾讯 Codex 接入说明](https://github.com/TencentCloud/TencentDB-Agent-Memory/blob/0854b0694f43bbcfc20496f7730b50a9f42c702a/agents/codex/README.md)
 
 ```mermaid
 flowchart LR
@@ -83,8 +83,8 @@ flowchart LR
 | 2 · L1 | 写 `jobs` 和 worker，先用确定性提取器，再接 LLM JSON 输出。保存 `source_message_ids`，实现同值去重和显式更正。 | 30 → 14 天后普通查询只返回 14，保留两条来源。模拟数据库提交前崩溃、任务重领和非法模型输出，消息与任务仍可恢复。 |
 | 3 · 检索与闭环 | SQLite FTS5/BM25、中文分词、授权范围内的向量余弦扫描、RRF。接一个 `ask` 命令，做有记忆和关闭记忆的同题比较。 | 清空客户端历史后新会话仍能命中正确记忆。结果含来源和排序信号。Embedding 不可用时可走关键词。形成第一份检索报告。 |
 | 4 · L2/L3 | L2 按项目聚合当前 L1，L3 选择稳定偏好。聚合保存引用和版本。实现独立的上下文装配器与 token 上限。 | 同一会话可以按需读取 L2 正文。上下文超过预算时确定性裁剪。事实更新后重建或立即停止注入过期摘要。 |
-| 5 · Proxy | 支持 `/v1/chat/completions` 的 JSON 和文本 SSE，建立会话映射。注入已选记忆，逐块转发响应，收尾后归档并入队。 | Mock 上游的首块无需等整条响应。保持 SSE 事件边界、`[DONE]`、上游错误状态和客户端取消传播。重复请求只归档一次，断流内容不会进入长期提炼。 |
-| 6 · Team 与资产 | Team、Member、Agent、Asset、ACL、固定绑定。先做最小 API 和权限矩阵，再让检索与工具共用候选范围。 | 两团队各有同名项目，无跨团队召回。非 owner 管理员读不到私有资产。团队成员可搜索已授权且已装备的资源，撤回绑定或授权后下一次即不可用。 |
+| 5 · 团队与权限 | User Key、团队、成员、Agent、任务、会话绑定、记忆可见范围和授权。 | 同名项目互相隔离。管理员读不到别人的私有记忆。撤权或解绑后，下一次搜索和查看原文都无法再读取。 |
+| 6 · Proxy | 支持 `/v1/chat/completions` 的 JSON 和文本 SSE，建立会话映射。注入已选记忆，逐块转发响应，收尾后归档并入队。 | Mock 上游的首块无需等整条响应。保持 SSE 事件边界、`[DONE]`、上游错误状态和客户端取消传播。重复请求只归档一次，断流内容不会进入长期提炼。 |
 | 7 · Skill | 手工写发布 Skill，定义触发条件、步骤、验证方式和资源。然后接从会话提取草稿、人工发布、手动绑定。 | 创建 v1、发布 v2、回退到 v1 内容。两个 Agent 可固定不同版本。并发发布时，基于旧版本的提交会收到冲突。 |
 | 8 · Wiki | 只做 Markdown。文本入库、生成页面、存来源、提取 `[[链接]]`、全文搜索。构建任务跟踪 `pending → processing → ready/failed`。 | 导入三篇相关文档，查询能返回页面及原始来源。修改一份后重新构建，过期内容不再命中，相关页面链接仍可访问。 |
 | 9 · CodeGraph | 只做 JS/TS，用 TypeScript Compiler API 提取声明、导入和可解析调用。实现 `search`、`callers`、`callees`、有限深度的 `impact`。 | 给定跨文件调用链，能返回符号、文件/行号和影响路径。测试同名符号、循环依赖和无法静态解析的动态调用。 |
@@ -111,6 +111,14 @@ MySQL 和 SQLite 保存有效记忆与来源。关键词检索把连续中文字
 2. 在新窗口开启「跨会话记忆」，问「接手 Atlas 发布前，我要知道什么？」。答案应包含报告保留期和审批要求。
 3. 把保留期更正为 7 天，等「项目摘要」更新后，用新窗口重问同一个问题。答案应引用 7 天，原记忆详情仍能查看 14 天的历史版本。
 4. 新开窗口询问 Orion 的发布流程，结果不应引用 Atlas 的规则。分别在两个会话明确说「我长期希望汇报先给结论」，确认偏好出现后，再问另一个项目的汇报。
+
+### 当前 Java 项目的第五周验收
+
+本周只改后端。运行 `.\mvnw.cmd "-Dtest=TeamApiTest,MilvusMemoryVectorsTest" test` 可在临时库重跑权限和向量过滤测试，无需外部模型。启用团队模式、配置密钥和调用接口见[团队权限说明](WEEK5.md)。
+
+1. 用同一所有者分别在 A、B 两个团队写入 Atlas 保留期，向各自的成员共享并绑定 Agent。在新会话提同一个问题，分别回答 14 天和 30 天，核对每个答案的原话。
+2. 用管理员自己的会话请求成员的私有记忆、来源和聊天记录，均应返回 404。
+3. 撤销指定授权，再用原会话搜索、打开原文链接和重放之前的请求。搜索为空，原文返回 404，历史回答不再包含受限内容。重新授权后解绑 Agent，重复检查。
 
 ## 五、评测作业
 

@@ -12,5 +12,5 @@ public interface MemoryContextMapper {
 
     Scope lastScope(@Param("key") String key);
     void saveScope(@Param("memoryId") long memoryId, @Param("scope") Scope scope);
-    List<Fact> activeFacts();
+    List<Fact> activeFacts(@Param("access") TeamMapper.Binding access);
 }

@@ -2,7 +2,31 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.example.agentmemory.mapper.MemoryMapper">
     <sql id="memoryColumns">
-        id, fact_key, label, fact_value, version, CASE WHEN active_key IS NULL THEN 0 ELSE 1 END AS active, created_at
+        f.id, COALESCE(asset.fact_key, f.fact_key) AS fact_key, f.label, f.fact_value, f.version,
+        CASE WHEN f.active_key IS NULL THEN 0 ELSE 1 END AS active, f.created_at
+    </sql>
+
+    <sql id="readable">
+        <include refid="com.example.agentmemory.mapper.TeamMapper.readable">
+            <property name="column" value="f.id"/>
+        </include>
+    </sql>
+
+    <!-- 同一段原话包含多个事实时，必须有权读取全部事实才可以返回原文。 -->
+    <sql id="readableSource">
+        NOT EXISTS (
+            SELECT 1 FROM memory_sources sibling WHERE sibling.message_seq = m.seq
+              AND NOT (<include refid="com.example.agentmemory.mapper.TeamMapper.readable">
+                  <property name="column" value="sibling.memory_id"/>
+              </include>)
+        )
+    </sql>
+
+    <sql id="sourceColumns">
+        m.seq,
+        CASE WHEN asset.owner_id IS NULL OR asset.owner_id = #{access.userId} THEN m.session_id END AS session_id,
+        CASE WHEN asset.owner_id IS NULL OR asset.owner_id = #{access.userId} THEN s.title ELSE '共享记忆' END AS title,
+        m.content
     </sql>
 
     <insert id="enqueue">
@@ -10,9 +34,13 @@
     </insert>
 
     <select id="nextJob" resultType="com.example.agentmemory.mapper.MemoryMapper$Job">
-        SELECT j.message_seq, m.session_id, m.content, j.attempts, j.available_at
+        SELECT j.message_seq, m.session_id, m.content, j.attempts, j.available_at, b.team_id, b.user_id
         FROM memory_jobs j JOIN messages m ON m.seq = j.message_seq
+        LEFT JOIN session_bindings b ON b.session_id = m.session_id
         WHERE j.state IN ('pending', 'running')
+          AND (b.team_id IS NULL OR EXISTS (
+              SELECT 1 FROM team_members tm WHERE tm.team_id = b.team_id AND tm.user_id = b.user_id
+          ))
         ORDER BY j.message_seq LIMIT 1
     </select>
 
@@ -44,36 +72,38 @@
     </update>
 
     <select id="listCurrent" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
-        SELECT <include refid="memoryColumns"/> FROM memories
-        WHERE active_key IS NOT NULL
-           OR (active_key IS NULL AND NOT EXISTS (
-               SELECT 1 FROM memories newer WHERE newer.fact_key = memories.fact_key AND newer.version &gt; memories.version
-           ))
-        ORDER BY active DESC, id DESC
+        SELECT <include refid="memoryColumns"/> FROM memories f LEFT JOIN assets asset ON asset.memory_id = f.id
+        WHERE <include refid="readable"/>
+          AND (f.active_key IS NOT NULL OR NOT EXISTS (
+               SELECT 1 FROM memories newer WHERE newer.fact_key = f.fact_key AND newer.version &gt; f.version
+          ))
+        ORDER BY active DESC, f.id DESC
     </select>
 
-    <select id="recentKeys" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
-        SELECT <include refid="memoryColumns"/> FROM memories
-        WHERE active_key IS NOT NULL ORDER BY id DESC LIMIT 30
-    </select>
-
-    <select id="find" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
-        SELECT <include refid="memoryColumns"/> FROM memories WHERE id = #{id}
+    <select id="recentKeys" resultType="string">
+        SELECT f.label FROM memories f LEFT JOIN assets asset ON asset.memory_id = f.id
+        WHERE f.active_key IS NOT NULL AND <include refid="readable"/>
+        <if test="access.teamId != null">AND asset.owner_id = #{access.userId}</if>
+        ORDER BY f.id DESC LIMIT 30
     </select>
 
     <select id="findActive" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
-        SELECT <include refid="memoryColumns"/> FROM memories WHERE active_key = #{key}
+        SELECT id, fact_key, label, fact_value, version, 1 AS active, created_at
+        FROM memories WHERE active_key = #{key}
     </select>
 
     <select id="versions" resultType="com.example.agentmemory.mapper.MemoryMapper$Memory">
-        SELECT <include refid="memoryColumns"/> FROM memories WHERE fact_key = #{key} ORDER BY version DESC
+        SELECT <include refid="memoryColumns"/> FROM memories f LEFT JOIN assets asset ON asset.memory_id = f.id
+        WHERE f.fact_key = (SELECT fact_key FROM memories WHERE id = #{id})
+          AND <include refid="readable"/>
+        ORDER BY f.version DESC
     </select>
 
     <select id="sources" resultType="com.example.agentmemory.mapper.MemoryMapper$Source">
-        SELECT m.seq, m.session_id, s.title, m.content
+        SELECT <include refid="sourceColumns"/>
         FROM memory_sources ms JOIN messages m ON m.seq = ms.message_seq
-        JOIN sessions s ON s.id = m.session_id
-        WHERE ms.memory_id = #{id} ORDER BY m.seq
+        JOIN sessions s ON s.id = m.session_id LEFT JOIN assets asset ON asset.memory_id = ms.memory_id
+        WHERE ms.memory_id = #{id} AND <include refid="readableSource"/> ORDER BY m.seq
     </select>
 
     <select id="lastVersion" resultType="int">

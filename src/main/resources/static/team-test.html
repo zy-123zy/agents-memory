@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atlas 团队权限测试</title>
+  <link rel="stylesheet" href="/team-test.css">
+  <script type="module" src="/team-test.js"></script>
+</head>
+<body>
+  <main>
+    <a class="back" href="http://127.0.0.1:8080/">返回小智聊天</a>
+    <header>
+      <p id="provider">正在连接 DeepSeek</p>
+      <h1>Atlas 团队权限测试</h1>
+      <p>切换团队问同一个问题。打开 A 的原文后撤销授权，用原会话重问，再打开同一条原文链接。</p>
+    </header>
+    <div id="status" role="status" aria-live="polite">正在加载测试数据</div>
+    <section id="workspace" aria-label="测试操作" hidden>
+      <nav aria-label="切换团队">
+        <button id="team-a" type="button" aria-pressed="true">A 团队</button>
+        <button id="team-b" type="button" aria-pressed="false">B 团队</button>
+      </nav>
+      <article>
+        <div class="title-row">
+          <h2 id="team-title">A 团队</h2>
+          <span id="access"></span>
+        </div>
+        <p class="question">Atlas 的回归报告保留多少天？</p>
+        <div class="actions">
+          <button id="ask" class="primary" type="button">问 DeepSeek</button>
+          <button id="search" type="button">搜索记忆</button>
+          <button id="source" type="button">打开原文链接</button>
+          <button id="grant" class="permission" type="button">撤销 A 的授权</button>
+        </div>
+      </article>
+      <section class="results" aria-label="请求结果">
+        <article><h2>DeepSeek 回答</h2><p id="answer"></p><p class="metadata" id="citations"></p></article>
+        <article><h2>记忆搜索</h2><p id="matches"></p></article>
+        <article class="source-card"><h2>原文链接</h2><p class="metadata" id="source-path"></p><p id="source-result"></p></article>
+      </section>
+    </section>
+  </main>
+</body>
+</html>
